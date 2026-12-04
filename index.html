@@ -41,6 +41,28 @@
   .tool-action:disabled{opacity:.38;cursor:default;box-shadow:0 2px 6px rgba(2,80,72,.10);filter:grayscale(.55)}
   .tool .cost{position:absolute;bottom:-7px;right:-4px;background:#ffb703;color:#5b4300;font-size:12px;
     font-weight:800;border-radius:999px;padding:1px 7px;box-shadow:0 1px 4px rgba(0,0,0,.2)}
+  #terrain-panel{position:fixed;left:50%;transform:translateX(-50%);z-index:20;
+    bottom:calc(env(safe-area-inset-bottom,0px) + 42px + clamp(40px,11.5vw,62px));
+    width:min(340px,calc(100vw - 20px));padding:8px 12px;border-radius:16px;
+    background:#f4fff8ed;color:#144955;font:600 13px system-ui}
+  .terrain-modes,.terrain-history{display:flex;gap:4px}
+  #terrain-panel button{flex:1;min-height:44px;padding:0 6px;border:1px solid #aacdc4;
+    border-radius:8px;background:#fff;color:inherit;font:inherit;white-space:nowrap;cursor:pointer}
+  #terrain-panel button[aria-pressed=true]{background:#c9f3ea;border-color:#027e72}
+  #terrain-panel button:disabled{opacity:.42;cursor:default}
+  .terrain-slider{display:grid;grid-template-columns:30px minmax(0,1fr) 64px;gap:8px;align-items:center;min-height:44px}
+  .terrain-slider input{width:100%;margin:0;accent-color:#027e72}
+  .terrain-slider output{text-align:right;font-variant-numeric:tabular-nums}
+  @media(min-width:560px){
+    #terrain-panel{width:450px}
+    .terrain-sliders{display:flex;gap:16px}
+    .terrain-slider{flex:1}
+  }
+  #terrain-status{flex:2;align-self:center;line-height:1.3}
+  #terrain-overlay{position:fixed;inset:0;width:100%;height:100%;z-index:4;pointer-events:none}
+  #terrain-range{fill:none;stroke:#fff;stroke-width:1.8;filter:drop-shadow(0 1px 1px #164b51)}
+  #terrain-range.blocked{stroke-dasharray:4 4}
+  body.quiet :is(#terrain-panel,#terrain-overlay),.comparing :is(#terrain-panel,#terrain-overlay){display:none}
   #lookBtn{touch-action:none;position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);right:14px;z-index:6;
     width:54px;height:54px;border-radius:50%;border:3px solid rgba(255,255,255,.85);
     background:rgba(255,255,255,.66);backdrop-filter:blur(8px);cursor:pointer;padding:0;
@@ -634,8 +656,28 @@ SOFTWARE.</pre></details><button value="close">Retour au lagon</button></section
     <span id="fishn">0</span>
   </div>
 </div>
+<svg id="terrain-overlay" aria-hidden="true"><path id="terrain-range"/></svg>
+<section id="terrain-panel" aria-label="地形笔刷" hidden>
+  <div class="terrain-modes" role="group" aria-label="笔刷模式">
+    <button type="button" data-terrain-mode="raise" aria-pressed="true">堆沙</button>
+    <button type="button" data-terrain-mode="lower" aria-pressed="false">挖沙</button>
+    <button type="button" data-terrain-mode="flatten" aria-pressed="false" title="取按下时的沙面高度">抹平</button>
+    <button type="button" data-terrain-mode="smooth" aria-pressed="false">平滑</button>
+  </div>
+  <div class="terrain-sliders">
+  <label class="terrain-slider">半径<input id="terrain-size" type="range" min="0.5" max="3" step="0.25" value="1.25">
+    <output for="terrain-size">1.25 米</output></label>
+  <label class="terrain-slider">力度<input id="terrain-force" type="range" min="0.1" max="1" step="0.05" value="0.55">
+    <output for="terrain-force">55%</output></label>
+  </div>
+  <div class="terrain-history">
+    <span id="terrain-status" role="status">按住沙面拖动。</span>
+    <button id="terrain-undo" type="button" disabled>撤销</button>
+    <button id="terrain-redo" type="button" disabled>重做</button>
+  </div>
+</section>
 <div id="tools">
-  <button type="button" class="tool on" data-tool="map" aria-label="地图移动" title="地图移动">
+  <button type="button" class="tool on" data-tool="map" aria-pressed="true" aria-label="地图移动" title="地图移动">
     <svg viewBox="0 0 32 32" fill="none" stroke="#027e72" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l7-3 8 3 7-3v19l-7 3-8-3-7 3zM12 5v19M20 8v19"/></svg>
   </button>
   <button class="tool" data-tool="hand" aria-label="拨水" title="拨水">
@@ -650,6 +692,9 @@ SOFTWARE.</pre></details><button value="close">Retour au lagon</button></section
   </button>
   <button type="button" class="tool" data-tool="ring" aria-label="扔游泳圈" title="扔游泳圈">
     <svg viewBox="0 0 32 32" aria-hidden="true"><ellipse cx="16" cy="17" rx="11" ry="8" fill="none" stroke="#ff7458" stroke-width="6"/><path d="m9 10 3 5m8-5-2 4m5 8-4-3m-9 4 3-4" fill="none" stroke="#fff4d7" stroke-width="4"/></svg>
+  </button>
+  <button type="button" class="tool" data-tool="terrain" aria-label="地形" title="地形：按住沙面，堆一堆或挖一挖">
+    <svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="#027e72" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 25c7 0 7-8 13-8s6 8 13 8M18 14l7-9m-4-1 6 5M17 11l-3 5m8-1-3 4"/></svg>
   </button>
   <button type="button" id="clear-toys" class="tool-action" disabled aria-disabled="true" aria-label="清空玩具" title="清空玩具">
     <svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="#027e72" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10h18M12 10V7.5A1.5 1.5 0 0 1 13.5 6h5A1.5 1.5 0 0 1 20 7.5V10"/><path d="M9.5 10l1.2 14.2a2 2 0 0 0 2 1.8h6.6a2 2 0 0 0 2-1.8L22.5 10" fill="rgba(37,195,181,.16)"/><path d="M13.5 14.5v7M18.5 14.5v7" stroke="#ff7458"/></svg>
@@ -5708,8 +5753,9 @@ const n=Math.ceil(2*bounds.radius/step)+1,span=(n-1)*step;
 const x0=bounds.center.x-span/2,z0=bounds.center.z-span/2;
 const base=new Float32Array(n*n),bed=new Float32Array(n*n);
 const traces=new Float32Array(n*n),height=new Float32Array(n*n),editable=new Uint8Array(n*n);
-const erode=new Set(),marks=new Set(),listeners=new Set();
+const erode=new Map(),marks=new Set(),listeners=new Set();
 let structural=null,transient=null,carry=0,revision=0;
+let constrain=(k,h)=>h;
 for(let i=0;i<n;i++)for(let j=0;j<n;j++){
 const k=j*n+i,x=x0+i*step,z=z0+j*step;
 base[k]=bed[k]=height[k]=baseHeight(x,z);
@@ -5748,24 +5794,38 @@ const k=j*n+i;
 if(editable[k])callback(k,x0+i*step,z0+j*step);
 }
 }
-function edit({mode,x,z,radius,strength,target}){
-if(!['raise','lower','flatten','smooth'].includes(mode)||![x,z,radius,strength].every(Number.isFinite)
+const tileSize=16;
+function enqueue(k){
+const tile=Math.floor((k%n)/tileSize)+n*Math.floor(Math.floor(k/n)/tileSize);
+if(!erode.has(tile))erode.set(tile,new Set());
+erode.get(tile).add(k);
+}
+function setBed(k,h){
+bed[k]=h;dirty(k,true);
+}
+function edit({mode,x,z,radius,strength,target,toX=x,toZ=z,onBlocked}){
+const inside=(x,z)=>Math.hypot(x-bounds.center.x,z-bounds.center.z)<=bounds.radius;
+if(!['raise','lower','flatten','smooth'].includes(mode)||![x,z,toX,toZ,radius,strength].every(Number.isFinite)
+||!inside(x,z)||!inside(toX,toZ)
 ||radius<step||radius>8||strength<=0||(target!==undefined&&!Number.isFinite(target)))return null;
 const relative=mode==='raise'||mode==='lower';
 const amount=Math.min(strength,relative?2:1),flat=target===undefined?sample(x,z,bed):target;
 const changes=[];
-visit(x,z,x,z,radius,(k,px,pz)=>{
-const weight=1-smooth(0,1,Math.hypot(px-x,pz-z)/radius);
+const dx=toX-x,dz=toZ-z,len2=dx*dx+dz*dz;
+visit(x,z,toX,toZ,radius,(k,px,pz)=>{
+const u=len2?clamp(((px-x)*dx+(pz-z)*dz)/len2,0,1):0;
+const weight=1-smooth(0,1,Math.hypot(px-x-u*dx,pz-z-u*dz)/radius);
 if(weight<=0)return;
 const h=bed[k];
 const goal=relative?h+(mode==='raise'?1:-1)*amount:mode==='flatten'?flat:
 (bed[k-1]+bed[k+1]+bed[k-n]+bed[k+n])*.25;
-const next=Math.fround(clamp(lerp(h,goal,weight*(relative?1:amount)),bounds.minHeight-14,bounds.maxHeight-1));
+const proposed=clamp(lerp(h,goal,weight*(relative?1:amount)),bounds.minHeight-14,bounds.maxHeight-1);
+const next=Math.fround(constrain(k,proposed,onBlocked));
 if(next!==h)changes.push([k,next]);
 });
 let affected=null;
 for(const [k,value] of changes){
-bed[k]=value;dirty(k,true);erode.add(k);
+setBed(k,value);enqueue(k);
 affected=include(affected,k%n,Math.floor(k/n));
 }
 return region(affected);
@@ -5773,9 +5833,10 @@ return region(affected);
 const neighbors=[[1,1],[-1,1],[n,1],[-n,1],[n+1,Math.SQRT2],[n-1,Math.SQRT2],
 [-n+1,Math.SQRT2],[-n-1,Math.SQRT2]];
 function relax(){
-let count=0;
-for(const k of erode){
-erode.delete(k);
+if(!erode.size)return;
+const [tile,nodes]=erode.entries().next().value;
+erode.delete(tile);
+for(const k of nodes){
 for(const [offset,distance] of neighbors){
 const q=k+offset;
 if(!editable[q])continue;
@@ -5783,11 +5844,13 @@ const limit=Math.max(Math.abs(base[k]-base[q]),step*distance*(Math.min(bed[k],be
 const delta=bed[k]-bed[q],excess=Math.abs(delta)-limit;
 if(excess<.00065)continue;
 const transfer=Math.sign(delta)*excess*.32;
-bed[k]-=transfer;bed[q]+=transfer;
-dirty(k,true);dirty(q,true);
-erode.add(k);erode.add(q);
+const kLimit=bed[k]-constrain(k,bed[k]-transfer);
+const qLimit=constrain(q,bed[q]+transfer)-bed[q];
+const allowed=Math.sign(transfer)*Math.min(Math.abs(kLimit),Math.abs(qLimit));
+if(Math.abs(allowed)<.00001)continue;
+setBed(k,bed[k]-allowed);setBed(q,bed[q]+allowed);
+enqueue(k);enqueue(q);
 }
-if(++count>=2048)break;
 }
 }
 function stamp(x,z,toX,toZ,radius,depth,rim=false){
@@ -5829,7 +5892,19 @@ structural=transient=null;
 for(const notify of listeners)notify(changed);
 return changed;
 }
-return {x0,z0,n,step,base,bed,height,traces,sample,edit,stamp,advance,flush,
+function restore({elevations,pending,carry:elapsed},onBlocked){
+erode.clear();carry=elapsed;
+for(let k=0;k<bed.length;k++){
+if(!editable[k]||elevations[k]===bed[k])continue;
+const next=Math.fround(onBlocked?constrain(k,elevations[k],onBlocked):elevations[k]);
+if(next!==bed[k])setBed(k,next);
+}
+for(const k of pending)if(editable[k])enqueue(k);
+}
+return {x0,z0,n,step,base,bed,height,traces,sample,edit,stamp,advance,flush,restore,
+setConstraint(rule){constrain=rule;},
+snapshot(){return {elevations:bed.slice(),carry,pending:[...erode.values()].flatMap(nodes=>[...nodes])};},
+get settling(){return erode.size>0;},
 subscribe(notify){listeners.add(notify);return ()=>listeners.delete(notify);}};
 }
 lagoonSand=createSandTerrain(lagoonPlayBounds,(x,z)=>{
@@ -5871,7 +5946,6 @@ float sandHeightAt(vec2 p){
   float d=texelFetch(uSandHeight,i+ivec2(1,1),0).r;
   return d+(1.-f.x)*(c-d)+(1.-f.y)*(b-d);
 }`;
-function editSandTerrain(brush){return lagoonSand.edit(brush);}
 function subscribeSandCoast(geometry,sun=false){
 const {position,coast,bedGradient}=geometry.attributes;
 lagoonSand.subscribe(({bed,trace})=>{
@@ -8195,6 +8269,7 @@ fragmentShader:`
 });
 Object.assign(grassMat.uniforms,THREE.UniformsUtils.clone(THREE.UniformsLib.fog));
 const grassOff=new Float32Array(GRASS_MAX*3),grassData=new Float32Array(GRASS_MAX*4);
+const grassRootBed=new Float32Array(GRASS_MAX);
 const grassProfile=new Float32Array(GRASS_MAX*4);
 const grassInstGeo=new THREE.InstancedBufferGeometry();
 grassInstGeo.index=grassGeo.index;
@@ -8274,6 +8349,7 @@ if(i!==alive){
 grassOff.copyWithin(alive*3,i*3,i*3+3);
 grassData.copyWithin(alive*4,i*4,i*4+4);
 grassProfile.copyWithin(alive*4,i*4,i*4+4);
+grassRootBed[alive]=grassRootBed[i];
 grassShootRefs[alive]=grassShootRefs[i];
 grassTaxa[alive]=grassTaxa[i];
 }
@@ -8296,9 +8372,11 @@ grassOff[k+1]=Math.max(sandStructuralH(x,z),reefFoundationHeightAt(x,z))-.026;
 changed=true;
 }
 if(changed)uploadGrass();
+syncSandPlantPools(minX,minZ,maxX,maxZ);
 }
 function addGrassLeaf(x,h,z,len,angle,birth,tint,shoot,taxon='generic',profile){
 grassOff.set([x,h-.026,z],grassLeaves*3);
+grassRootBed[grassLeaves]=h;
 grassData.set([len,angle,birth,tint],grassLeaves*4);
 grassProfile.set(profile??[0,0,0,0],grassLeaves*4);
 grassShootRefs[grassLeaves]=shoot;
@@ -8818,7 +8896,7 @@ const i=pool.roots.length,shade=lerp(.77,1.22,random());
 pool.offsets.set([x,site.height-.017,z],i*3);
 pool.data.set([height,width,rotation*Math.PI*2,birth],i*4);
 pool.tints.set([tint.r*shade,tint.g*shade,tint.b*shade],i*3);
-pool.roots.push({id:entry.id,substrate:site.substrate});
+pool.roots.push({id:entry.id,substrate:site.substrate,bed:site.height});
 grassCount+=pool.cost;
 }
 function plantLagoonSpecies(id,x,z,count=6,spread=.55,random=Math.random){
@@ -8904,6 +8982,18 @@ habitats[category]++;
 habitatPts[category].push(new V3(x,site.height+.20,z));
 break;
 }
+}
+}
+}
+function syncSandPlantPools(minX,minZ,maxX,maxZ){
+for(const {roots,offsets,geo} of plantPools.values()){
+const offsetsAttr=geo.attributes.aOff;
+for(let i=0;i<roots.length;i++){
+const k=3*i,x=offsets[k],z=offsets[k+2];
+if(roots[i].substrate!=='sand'||x<minX-.25||x>maxX+.25||z<minZ-.25||z>maxZ+.25)continue;
+offsets[k+1]=sandStructuralH(x,z)-.017;
+offsetsAttr.addUpdateRange(k+1,1);
+offsetsAttr.needsUpdate=true;
 }
 }
 }
@@ -11008,9 +11098,9 @@ if(bin)bin.push(p);else bins.set(key,[p]);
 for(const r of reefBedrock)put('stone',r);
 for(const s of reefSeats)put('seat',s);
 for(const p of lagoonBuiltPatches)put('built',p);
-for(let i=0;i<grassLeaves;i++)put('shoot',{x:grassOff[3*i],z:grassOff[3*i+2],id:grassShootRefs[i]});
+for(let i=0;i<grassLeaves;i++)put('shoot',{x:grassOff[3*i],z:grassOff[3*i+2],id:grassShootRefs[i],bed:grassRootBed[i]});
 for(const p of plantPools.values())for(let i=0;i<p.roots.length;i++)
-put('shoot',{x:p.offsets[3*i],z:p.offsets[3*i+2],id:p.roots[i]});
+put('shoot',{x:p.offsets[3*i],z:p.offsets[3*i+2],id:p.roots[i],bed:p.roots[i].bed});
 function nearby(kind,x,z,r){
 const out=[];
 for(let i=Math.floor((x-r)/size);i<=Math.floor((x+r)/size);i++)
@@ -11520,7 +11610,7 @@ if(!list.size)raisedSandBins.delete(key);
 }
 if(typeof lagoonSand!=='undefined'&&lagoonSand)lagoonSand.subscribe(indexRaisedSand);
 const reefHit={fraction:Infinity,top:-Infinity};
-function reefCast(x,y,z,dx,dy,dz,radius,height,t,rounded=false){
+function reefCast(x,y,z,dx,dy,dz,radius,height,t,rounded=false,includeSand=true){
 const serial=++reefCastSerial;
 reefHit.fraction=Infinity;reefHit.top=-Infinity;
 const invX=1/dx,invY=1/dy,invZ=1/dz;
@@ -11555,11 +11645,14 @@ reefHit.top=Math.max(reefHit.top,b[4]);
 reefCellsIn(Math.min(x,x+dx)-radius,Math.min(z,z+dz)-radius,
 Math.max(x,x+dx)+radius,Math.max(z,z+dz)+radius,key=>{
 check(reefShelfGrid.get(key));
-check(raisedSandBins.get(key));
+if(includeSand)check(raisedSandBins.get(key));
 const bucket=reefCoralGrid.get(key);
 if(bucket&&bottom<=bucket.top)check(bucket.boxes);
 });
 return reefHit;
+}
+function sandReefBlocked(x,z,from,to,step,t){
+return reefCast(x,from,z,0,to-from,0,step*Math.SQRT2,.012,t,true,false).fraction<=1;
 }
 const SPECIES=[
 {key:'clownfish',name:'波利尼西亚海葵鱼',english:'Polynesian anemonefish',taxon:'Amphiprion maohiensis',
@@ -11915,7 +12008,13 @@ function chooseLagoonTool(key){
 resetWaterGesture();
 tool=key;
 if(freeLook){freeLook=false;lookBtn.setAttribute('aria-pressed','false');}
-document.querySelectorAll('.tool').forEach(button=>button.classList.toggle('on',button.dataset.tool===key));
+document.querySelectorAll('.tool').forEach(button=>{
+const selected=button.dataset.tool===key;
+button.classList.toggle('on',selected);
+button.setAttribute('aria-pressed',String(selected));
+});
+updateTerrainPanel();
+if(key!=='terrain')drawTerrainRange(null);
 }
 document.querySelectorAll('.tool').forEach(b=>{
 let lastAct=0;
@@ -12460,6 +12559,7 @@ e.preventDefault();
 try{canvas.setPointerCapture(e.pointerId);}catch(_){}
 pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
 if(pointers.size>=2){
+if(tool==='terrain')finishTerrainGesture();
 finishHabitatGesture(null,false);
 dragging=false;lastP=null;pendingTap=null;aimDrag=null;panDrag=null;pendingPlacement=null;
 pinch=beginMapPinch();return;
@@ -12469,6 +12569,9 @@ if(e.button===1||panHeld||(!freeLook&&!quietMode&&typeof tool!=='undefined'&&too
 const x=e.clientX,y=e.clientY,plane=mapPlaneY();
 panDrag={x,y,plane,anchor:mapHit(x,y,plane),originX:x,originY:y,t:performance.now(),
 canTap:e.button===0&&!panHeld,moved:false};return;
+}
+if(e.button===0&&tool==='terrain'&&terrainAllowed()){
+beginTerrainGesture(e);return;
 }
 if(e.button===0&&!freeLook&&!quietMode&&tool==='habitat'){
 beginHabitatGesture(e);return;
@@ -12489,12 +12592,18 @@ strokeSpeed=0;strokeCarry=0;glowTrailFrom=p;lastStrokeT=performance.now();
 }
 }
 function resetWaterGesture(){
+if(tool==='terrain')finishTerrainGesture();
 finishHabitatGesture(null,false);
 glowTrailFrom=null;
 pointers.clear();pinch=null;dragging=false;lastP=null;pendingTap=null;panDrag=null;aimDrag=null;pendingPlacement=null;
 }
 function onMove(e){
 const prev=pointers.get(e.pointerId);
+if(tool==='terrain'&&terrainAllowed()&&(terrainPointer===e.pointerId||(!pointers.size&&e.pointerType!=='touch'))){
+terrainCursor=e;
+if(prev)e.preventDefault();
+return;
+}
 if(!prev)return;
 prev.x=e.clientX;prev.y=e.clientY;
 if(pinch&&pointers.size>=2){e.preventDefault();movePinch();return;}
@@ -12548,6 +12657,9 @@ lastP=at;
 function endPointer(e,cancelled=false){
 if(!pointers.has(e.pointerId))return;
 if(cancelled){resetWaterGesture();return;}
+if(tool==='terrain'&&terrainPointer===e.pointerId){
+finishTerrainGesture(e);pointers.delete(e.pointerId);return;
+}
 if(pinch){
 pointers.delete(e.pointerId);
 pinch=pointers.size>=2?beginMapPinch():null;
@@ -12603,7 +12715,7 @@ canvas.addEventListener('pointercancel',e=>endPointer(e,true));
 canvas.addEventListener('lostpointercapture',e=>{if(pointers.has(e.pointerId))endPointer(e,true);});
 let touchEcho=false;
 function touchEvt(t){return {pointerId:'t'+t.identifier,clientX:t.clientX,clientY:t.clientY,
-button:0,preventDefault:function(){},getCoalescedEvents:null};}
+button:0,pointerType:'touch',preventDefault:function(){},getCoalescedEvents:null};}
 canvas.addEventListener('touchstart',e=>{
 e.preventDefault();
 if(performance.now()-lastRealPointerT<700){touchEcho=true;return;}
@@ -12628,7 +12740,7 @@ const plane=mapPlaneY(),anchor=mapHit(e.clientX,e.clientY,plane);
 dollyCamera(-px*.00135);
 if(anchor)keepMapGrab(anchor,plane,e.clientX,e.clientY);
 },{passive:false});
-document.addEventListener('touchmove',e=>{if(!e.target.closest?.('dialog,#lagoon-compare'))e.preventDefault();},{passive:false});
+document.addEventListener('touchmove',e=>{if(!e.target.closest?.('dialog,#lagoon-compare,#terrain-panel'))e.preventDefault();},{passive:false});
 document.addEventListener('gesturestart',e=>e.preventDefault());
 let diveMode='above';
 let sunBaseIntensity=1.5,hemiBaseIntensity=.55;
@@ -16142,6 +16254,12 @@ const inputGroups=[
 ]],
 ['系统',[
 ['quiet','切换静观','KeyQ'],['settings','打开设置','KeyP']
+]],
+['地形笔刷',[
+['terrain','地形','Digit6'],
+['terrainRaise','堆沙','Digit7'],['terrainLower','挖沙','Digit8'],
+['terrainFlatten','抹平','Digit9'],['terrainSmooth','平滑','Digit0'],
+['terrainUndo','撤销一笔','KeyZ'],['terrainRedo','重做一笔','KeyY']
 ]]
 ];
 const inputActions=inputGroups.flatMap(([,actions])=>actions);
@@ -16442,7 +16560,16 @@ return target?.isContentEditable||target?.closest?.('dialog,input,textarea,selec
 function lagoonInputBlocked(target=document.activeElement){
 return isInputControl(target)||document.querySelector('dialog[open]');
 }
+const terrainModeActions={terrainRaise:'raise',terrainLower:'lower',terrainFlatten:'flatten',terrainSmooth:'smooth'};
 function runLagoonInputAction(action){
+if(action in terrainModeActions){
+if(terrainAllowed())setTerrainMode(terrainModeActions[action]);
+return;
+}
+if(action==='terrainUndo'||action==='terrainRedo'){
+if(terrainAllowed())terrainHistory(action==='terrainUndo'?'undo':'redo');
+return;
+}
 switch(action){
 case 'look': lookBtn.click();break;
 case 'shore': if(!quietMode)shoreViewBtn.click();break;
@@ -16467,7 +16594,16 @@ e.preventDefault();
 e.stopPropagation();
 return;
 }
-if(lagoonInputBlocked(e.target)||e.altKey||e.ctrlKey||e.metaKey)return;
+if(lagoonInputBlocked(e.target)||e.altKey)return;
+if(e.ctrlKey||e.metaKey){
+const undo=inputSettings.bindings.terrainUndo.includes(e.code);
+const redo=inputSettings.bindings.terrainRedo.includes(e.code);
+if((undo||redo)&&tool==='terrain'&&terrainAllowed()){
+e.preventDefault();
+if(!e.repeat)terrainHistory(redo||e.shiftKey?'redo':'undo');
+}
+return;
+}
 if(escape&&quietMode&&!e.repeat){
 e.preventDefault();
 setQuietMode(false);
@@ -16475,7 +16611,7 @@ return;
 }
 if(['Space','Enter'].includes(e.code)&&e.target?.closest?.('button,summary,a'))return;
 const action=inputActions.find(([id])=>inputSettings.bindings[id].includes(e.code))?.[0];
-if(!action)return;
+if(!action||(action!=='terrain'&&action.startsWith('terrain')&&tool!=='terrain'))return;
 e.preventDefault();
 if(e.repeat)return;
 if(movementActions.has(action))heldInputCodes.add(e.code);
@@ -17150,6 +17286,255 @@ mix.context.listener.setPosition(eye.x,eye.y,eye.z);
 mix.context.listener.setOrientation(forward.x,forward.y,forward.z,0,1,0);
 }
 }
+const terrainBrushModes=['raise','lower','flatten','smooth'];
+const terrainBrushSettings={mode:'raise',radius:1.25,force:.55};
+const terrainBrushRadius=[.5,3], terrainBrushTick=1/30, terrainBrushReach=3;
+const terrainHistoryLimit=24, terrainBedLimits=[-8,.55];
+function createTerrainBrush(field,changed,onBlocked){
+const undo=[],redo=[];
+let stroke=null;
+function finish(){
+if(!stroke)return;
+const {before,edited}=stroke;
+stroke=null;
+if(!edited)return;
+undo.push(before);
+if(undo.length>terrainHistoryLimit)undo.shift();
+redo.length=0;
+changed();
+}
+function travel(which){
+finish();
+const [from,to]=which==='undo'?[undo,redo]:[redo,undo];
+if(!from.length)return;
+to.push(field.snapshot());
+field.restore(from.pop(),onBlocked);
+changed();
+}
+return {
+begin(point,settings){
+if(!point||stroke&&!stroke.released)return false;
+finish();
+stroke={...settings,point,last:point,before:field.snapshot(),edited:false,released:false,carry:terrainBrushTick};
+return true;
+},
+release(point){if(stroke){stroke.point=point;stroke.released=true;}},
+finish,
+travel,
+get active(){return !!stroke;},
+get canUndo(){return undo.length>0;},
+get canRedo(){return redo.length>0;},
+step(dt,point){
+if(!stroke)return;
+const s=stroke;
+const goal=s.released?s.point:point;
+if(!goal){
+s.last=null;s.carry=0;
+if(s.released)finish();
+return;
+}
+s.point=goal;
+s.carry+=Math.min(.05,dt);
+const relative=s.mode==='raise'||s.mode==='lower';
+const strength=relative?terrainBrushTick*s.force*2.7:-Math.expm1(-terrainBrushTick*s.force*19);
+const from=s.last??goal;
+const distance=Math.hypot(goal.x-from.x,goal.z-from.z);
+const ratio=distance>terrainBrushReach?terrainBrushReach/distance:1;
+const x=ratio===1?goal.x:lerp(from.x,goal.x,ratio);
+const z=ratio===1?goal.z:lerp(from.z,goal.z,ratio);
+if(s.released&&distance>0&&ratio===1)s.carry=Math.max(s.carry,terrainBrushTick);
+while(s.carry+1e-9>=terrainBrushTick){
+s.carry-=terrainBrushTick;
+const area=field.edit({mode:s.mode,x:s.last?.x??x,z:s.last?.z??z,toX:x,toZ:z,
+radius:s.radius,strength,target:s.target,onBlocked});
+s.edited=s.edited||Boolean(area);
+s.last={x,z};
+}
+if(s.released&&s.last?.x===goal.x&&s.last.z===goal.z)finish();
+}
+};
+}
+function terrainElevationLimits(original){
+return [Math.min(terrainBedLimits[0],original),Math.max(terrainBedLimits[1],original)];
+}
+function terrainElevationConstraint(from,to,original,plantCeiling,reefBlocked,onBlocked){
+if(to===from)return from;
+const [min,max]=terrainElevationLimits(original);
+const ceiling=Math.max(from,Math.min(max,plantCeiling));
+const next=clamp(to,Math.min(min,from),ceiling);
+if(next!==to)onBlocked?.(ceiling<max?'给海草留点空间':'这里已经到高度边界');
+if(next!==from&&reefBlocked(next)){
+onBlocked?.('绕开礁石和珊瑚');
+return from;
+}
+return next;
+}
+const terrainStorageKey='lagoon.terrain.v1';
+function terrainSaveFormat(field){
+const {x0,z0,n,step}=field;
+return {version:1,scene:'lagoon-v32',x0,z0,n,step};
+}
+function writeTerrainSave(host,field){
+const cells=[];
+for(let k=0;k<field.bed.length;k++){
+const delta=field.bed[k]-field.base[k];
+if(delta)cells.push(k,delta);
+}
+host.localStorage.setItem(terrainStorageKey,JSON.stringify({...terrainSaveFormat(field),cells}));
+}
+function readTerrainSave(host,field){
+const data=JSON.parse(host.localStorage.getItem(terrainStorageKey));
+if(!data)return;
+for(const [key,value] of Object.entries(terrainSaveFormat(field)))if(data[key]!==value)
+throw new Error('沙面存档版本或网格不匹配');
+const {cells}=data;
+if(!Array.isArray(cells)||cells.length%2||cells.length>2*field.bed.length)
+throw new Error('沙面存档长度无效');
+const elevations=field.base.slice(),pending=[];
+let last=-1;
+for(let i=0;i<cells.length;i+=2){
+const k=cells[i],delta=cells[i+1];
+if(!Number.isInteger(k)||k<=last||k>=elevations.length||!Number.isFinite(delta))
+throw new Error('沙面存档格点无效');
+const height=Math.fround(elevations[k]+delta);
+const [min,max]=terrainElevationLimits(elevations[k]);
+if(height<Math.fround(min)||height>Math.fround(max))
+throw new Error('沙面存档高程无效');
+elevations[k]=height;
+pending.push(k);last=k;
+}
+field.restore({elevations,pending,carry:0});
+}
+const terrainPanel=document.getElementById('terrain-panel');
+const terrainRange=document.getElementById('terrain-range');
+const terrainStatus=document.getElementById('terrain-status');
+const terrainModeButtons=Array.from(terrainPanel.querySelectorAll('[data-terrain-mode]'));
+const terrainSizeSlider=document.getElementById('terrain-size');
+[terrainSizeSlider.min,terrainSizeSlider.max]=terrainBrushRadius;
+const terrainUndoButton=document.getElementById('terrain-undo'),terrainRedoButton=document.getElementById('terrain-redo');
+let terrainPointer=null,terrainCursor=null,terrainNeedsSave=false,terrainSaveFailed=false,terrainWarning='';
+let terrainRootQuery;
+const terrainRootCaps=new Map();
+function refreshTerrainRoots(){
+const query=lagoonGrowthNeighbors();
+if(query!==terrainRootQuery){terrainRootCaps.clear();terrainRootQuery=query;}
+}
+function terrainCellLimit(k,to,blocked){
+const {bed,base,x0,z0,n,step}=lagoonSand,from=bed[k];
+if(to===from)return from;
+const x=x0+k%n*step,z=z0+Math.floor(k/n)*step;
+let cap=Infinity;
+if(to>from){
+if(!terrainRootCaps.has(k)){
+const shoots=terrainRootQuery('shoot',x,z,step*Math.SQRT2+.0001);
+terrainRootCaps.set(k,shoots.reduce((limit,p)=>Math.min(limit,p.bed+.18,Math.max(-.10,p.bed)),Infinity));
+}
+cap=terrainRootCaps.get(k);
+}
+return terrainElevationConstraint(from,to,base[k],cap,h=>sandReefBlocked(x,z,from,h,step,timeU.value),blocked);
+}
+function reportTerrainBlock(message){
+if(!terrainWarning)terrainWarning=message;
+}
+function writeLagoonTerrain(){
+try{writeTerrainSave(window,lagoonSand);terrainSaveFailed=false;}
+catch(error){console.warn('泻湖沙面保存失败',error);terrainSaveFailed=true;}
+}
+function loadLagoonTerrain(){
+try{readTerrainSave(window,lagoonSand);terrainNeedsSave=lagoonSand.settling;}
+catch(error){console.warn('泻湖沙面读取失败',error);terrainSaveFailed=true;}
+lagoonSand.setConstraint(terrainCellLimit);
+}
+const terrainBrush=createTerrainBrush(lagoonSand,()=>{
+terrainNeedsSave=lagoonSand.settling;
+writeLagoonTerrain();
+},reportTerrainBlock);
+function terrainAllowed(){
+return tool==='terrain'&&!quietMode&&!freeLook&&!compareMode&&!document.hidden&&!document.querySelector('dialog[open]');
+}
+function terrainPoint(cursor){
+if(!cursor||cursor.clientX<0||cursor.clientX>=innerWidth||cursor.clientY<0||cursor.clientY>=innerHeight)return null;
+const hit=pickReefBed(cursor),{center,radius}=lagoonPlayBounds;
+return hit&&Math.hypot(hit.x-center.x,hit.z-center.z)<=radius?hit:null;
+}
+function beginTerrainGesture(e){
+const point=terrainPoint(e);
+const target=point?lagoonSand.sample(point.x,point.z,lagoonSand.bed):undefined;
+terrainPointer=e.pointerId;terrainCursor=e;terrainWarning='';
+terrainBrush.begin(point,{...terrainBrushSettings,target});
+}
+function finishTerrainGesture(e){
+if(e&&e.pointerId!==terrainPointer)return;
+if(e)terrainBrush.release(terrainPoint(e));
+else terrainBrush.finish();
+terrainPointer=null;
+terrainCursor=e?.pointerType==='mouse'?e:null;
+}
+function setTerrainMode(mode){
+if(!terrainBrushModes.includes(mode))return;
+terrainBrush.finish();
+terrainBrushSettings.mode=mode;terrainWarning='';
+for(const button of terrainModeButtons)button.setAttribute('aria-pressed',String(button.dataset.terrainMode===mode));
+}
+function terrainHistory(which){
+refreshTerrainRoots();
+terrainWarning='';
+terrainBrush.travel(which);
+updateTerrainPanel();
+}
+function updateTerrainPanel(){
+const shown=terrainAllowed();
+terrainPanel.hidden=!shown;
+if(!shown)return;
+terrainUndoButton.disabled=!terrainBrush.canUndo;
+terrainRedoButton.disabled=!terrainBrush.canRedo;
+const message=terrainWarning||(terrainSaveFailed?'这台设备暂时存不了沙面':'按住沙面拖动。');
+if(terrainStatus.textContent!==message)terrainStatus.textContent=message;
+}
+const terrainProjectPoint=new V3();
+function drawTerrainRange(point,radius){
+let path='',visible=false;
+if(point)for(let i=0;i<=64;i++){
+const angle=i*Math.PI/32,x=point.x+Math.cos(angle)*radius,z=point.z+Math.sin(angle)*radius;
+const p=terrainProjectPoint.set(x,terrainH(x,z)+.035,z).project(camera);
+if(p.z<=-1||p.z>=1){visible=false;continue;}
+path+=(visible?'L':'M')+((p.x+1)*innerWidth/2).toFixed(1)+' '+((1-p.y)*innerHeight/2).toFixed(1);
+visible=true;
+}
+terrainRange.setAttribute('d',path);
+terrainRange.classList.toggle('blocked',terrainBrush.active&&Boolean(terrainWarning));
+}
+function updateTerrainBrush(dt){
+const allowed=terrainAllowed();
+if(allowed||lagoonSand.settling)refreshTerrainRoots();
+if(!allowed&&terrainBrush.active)finishTerrainGesture();
+const point=allowed?terrainPoint(terrainCursor):null;
+terrainBrush.step(dt,point);
+if(terrainNeedsSave&&!lagoonSand.settling){terrainNeedsSave=false;writeLagoonTerrain();}
+updateTerrainPanel();
+if(point||terrainRange.getAttribute('d'))drawTerrainRange(point,terrainBrushSettings.radius);
+}
+terrainPanel.addEventListener('click',e=>{
+const mode=e.target.closest('[data-terrain-mode]')?.dataset.terrainMode;
+if(mode)setTerrainMode(mode);
+});
+for(const [id,key,text] of [['terrain-size','radius',v=>v.toFixed(2)+' 米'],['terrain-force','force',v=>Math.round(v*100)+'%']]){
+const slider=document.getElementById(id);
+const output=terrainPanel.querySelector('output[for="'+id+'"]');
+slider.addEventListener('input',()=>{
+terrainBrush.finish();
+terrainBrushSettings[key]=Number(slider.value);
+output.value=text(terrainBrushSettings[key]);
+});
+}
+terrainUndoButton.addEventListener('click',()=>terrainHistory('undo'));
+terrainRedoButton.addEventListener('click',()=>terrainHistory('redo'));
+canvas.addEventListener('pointerleave',()=>{if(terrainPointer===null)terrainCursor=null;});
+addEventListener('blur',()=>finishTerrainGesture());
+addEventListener('pagehide',()=>{
+terrainBrush.finish();
+if(terrainNeedsSave)writeLagoonTerrain();
+});
 let lagoonMusic=null;
 function prepareLagoonSoundtrack(){
 return prepareLagoonAudio().then(()=>{
@@ -17159,6 +17544,7 @@ const light=matchMedia('(pointer: coarse)').matches||navigator.hardwareConcurren
 lagoonMusic=makeAeroMusic(context,music,light,Math.floor(Math.random()*4294967296));
 }).catch(error=>console.warn('泻湖配乐初始化失败',error));
 }
+if(!compareMode)loadLagoonTerrain();
 plantGrass(-7,2,520,2.6);plantGrass(6.5,5,460,2.4);plantGrass(-2,-.8,380,2.0);
 plantGrass(11,-1,320,2.0);plantGrass(-12,7,340,2.2);plantGrass(2,10,420,2.6);
 habitats.grass=6;
@@ -17214,6 +17600,7 @@ const dt=Math.min(elapsed,.05);
 lastFrameTime=now;
 updateGlowQuality(elapsed*1000);
 settleCameraBounds(dt,updateLagoonInput(dt));
+updateTerrainBrush(dt);
 advanceLagoon(dt);
 drawLagoon();
 fpsAcc+=dt;fpsN++;
