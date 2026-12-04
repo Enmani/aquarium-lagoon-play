@@ -660,7 +660,7 @@ SOFTWARE.</pre></details><button value="close">Retour au lagon</button></section
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#ffb703"/><circle cx="12" cy="12" r="6.5" fill="none" stroke="#e08e00" stroke-width="2"/></svg>
     <span id="coins">60</span>
   </div>
-  <div class="pill">
+  <div class="pill" aria-label="泻湖常驻鱼数量估计" title="泻湖常驻鱼数量估计">
     <svg viewBox="0 0 24 24"><path d="M3 12c3-4.5 7-7 11-7 3.5 0 6 2 8 7-2 5-4.5 7-8 7-4 0-8-2.5-11-7z" fill="#25c3b5"/><path d="M3 12L1 7v10z" fill="#027e72"/><circle cx="17.5" cy="10.5" r="1.6" fill="#fff"/></svg>
     <span id="fishn">0</span>
   </div>
@@ -13335,13 +13335,15 @@ return {entry,score};
 }).sort((a,b)=>b.score-a.score);
 return {entry:ranked[0].entry,reason,height};
 }
+function lagoonCommunitySeed(x,z){
+let seed=Math.floor(hash2(x*1.53+31,z*1.27+18)*4294967296);
+return ()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+}
 function plantLagoonCommunity(x,z,maxUnits=Infinity){
 syncGrassReefFootprints();
 const {entry,reason,height}=lagoonPlantCommunityChoice(x,z);
 if(!entry)return {count:0,id:null,reason,height};
-let seed=Math.floor(hash2(x*1.53+31,z*1.27+18)*4294967296);
-const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
-const count=plantLagoonSpecies(entry.id,x,z,Math.min(maxUnits,entry.community.units),maxUnits<Infinity?.36:.58,random);
+const count=plantLagoonSpecies(entry.id,x,z,Math.min(maxUnits,entry.community.units),maxUnits<Infinity?.36:.58,lagoonCommunitySeed(x,z));
 return {count,id:entry.id,category:entry.category,reason,height};
 }
 const habitats={grass:0,macroalgae:0,coral:0,rock:0,anemone:0};
@@ -13365,7 +13367,6 @@ habitats.rock++;habitatPts.rock.push(new V3(x,terrainH(x,rz)+.13,rz));
 if(typeof markReefNavigation==='function')markReefNavigation(x,z,3);
 if(typeof markReefFoundationDirty==='function')markReefFoundationDirty();
 if(!seeded&&typeof markLagoonReefFlowDirty==='function')markLagoonReefFlowDirty(x,z,3,birth+1.55);
-if(typeof maybeSpawnFish==='function')maybeSpawnFish();
 return true;
 }
 const reefProfiles={
@@ -14636,7 +14637,8 @@ const texture=fbmJS(x*.16+8,z*.17-11);
 const stableSand=clamp(.65+.36*texture+.28*smooth(.018,.19,slope)+.16*smooth(.025,.16,speed),0,1);
 const anchor=Math.max(hard,.38+.62*edge,stableSand);
 const flowFit=1-.32*Math.abs(2*smooth(.015,.23,speed)-1);
-return light*(1-smooth(.23,1.05,slope))*anchor*flowFit;
+const algae=typeof reefResources==='undefined'?0:reefResources.algae??0;
+return light*(1-smooth(.23,1.05,slope))*anchor*flowFit*(1-.13*smooth(.62,.95,algae));
 }
 function lagoonLiveCoralCandidate(cell,locked,loads,extra,count){
 const {x,z}=cell;
@@ -14793,7 +14795,7 @@ const scaleY=Math.min(plan.height*lerp(.12,1,taper),top/f.height);
 const rock=reefBedrock.find(a=>Math.hypot(a.x-x,a.z-z)<a.radius*.83);
 const oldSupport=typeof reefFoundationHeightAt==='function'&&reefFoundationHeightAt(x,z,birth)>h+.044;
 const settlement=(oldSupport||(rock&&rock.birth<birth-1.10)) ? .19 : 1.04;
-const growthBirth=birth<0?birth:Math.max(birth+settlement,rock?rock.birth+1.12:-Infinity);
+const growthBirth=cell.growthBirth??(birth<0?birth:Math.max(birth+settlement,rock?rock.birth+1.12:-Infinity));
 const key=reefPatchKey(cell.x,cell.z);
 const habitat=new V3(x,Math.min(-.20,h+f.height*scaleY+.24),z);
 let mesh=null,i=-1,maxRise=0;
@@ -14825,7 +14827,7 @@ reefFoundationDirty=true;
 if(birth>=0&&typeof markLagoonReefFlowDirty==='function')markLagoonReefFlowDirty(x,z,size+2.7,growthBirth+2.65);
 habitats.coral++;habitatPts.coral.push(habitat);
 if(typeof markReefNavigation==='function')markReefNavigation(x,z,size+2);
-reefSeats.push({key,family:tile.family,taxonId:tile.taxonId,role:plan.role,width:size,x,z,h,scaleY,maxRise,mesh,i,growthBirth,habitat,coralHeight:f.height*scaleY});
+reefSeats.push({key,family:tile.family,taxonId:tile.taxonId,role:plan.role,width:size,x,z,h,scaleY,maxRise,mesh,i,growthBirth,stampSeed:seed,stampRole:cell.role,habitat,coralHeight:f.height*scaleY});
 }
 function planReefCells(wanted,limit,locked=reefPlaced,serial=reefSerial,live=false){
 if(locked.size>=REEF_MAX||limit<=0)return null;
@@ -14860,7 +14862,7 @@ const seed=(serial+1)*2953+pending[0].x*293+pending[0].z*31;
 const plan=solveReefPatch(pending,locked,seed);
 return {pending,seed,plan};
 }
-function commitReefCells(batch,birth,recruit){
+function commitReefCells(batch,birth){
 if(!batch)return 0;
 const {pending,seed,plan}=batch;
 reefSerial++;
@@ -14869,11 +14871,10 @@ for(const a of pending){
 const id=plan.get(reefPatchKey(a.x,a.z));
 if(reefTiles[id])stampCoral(a,id,seed,birth);
 }
-if(recruit&&typeof maybeSpawnFish==='function')maybeSpawnFish();
 return pending.length;
 }
-function placeReefCells(wanted,limit=REEF_BRUSH_CAP,birth=-80,recruit=true){
-return commitReefCells(planReefCells(wanted,limit,reefPlaced,reefSerial,birth>=0),birth,recruit);
+function placeReefCells(wanted,limit=REEF_BRUSH_CAP,birth=-80){
+return commitReefCells(planReefCells(wanted,limit,reefPlaced,reefSerial,birth>=0),birth);
 }
 function addCoral(x,z){
 return placeReefCells([gridReef({x,z})],1,reefBirthTime());
@@ -15379,7 +15380,7 @@ liveCoralCoverMesh.name='Continuous living encrusting coral';
 scene.add(liveCoralCoverMesh);
 return liveCoralCoverMesh;
 }
-const lagoonBuiltPatches=[];
+const lagoonBuiltPatches=[],lagoonHabitatPlantings=[];
 const LAGOON_ROOT_SPACING=1.18;
 let lagoonGrowthIndex;
 function lagoonGrowthNeighbors(){
@@ -15394,9 +15395,9 @@ for(const r of reefBedrock)put('stone',r);
 for(const s of reefSeats)put('seat',s);
 for(const p of lagoonBuiltPatches)put('built',p);
 for(let i=0;i<grassLeaves;i++)if(grassShootRefs[i]!==grassShootRefs[i-1])
-put('shoot',{x:grassOff[3*i],z:grassOff[3*i+2]});
+put('shoot',{x:grassOff[3*i],z:grassOff[3*i+2],id:grassShootRefs[i],bed:grassRootBed[i]});
 for(const p of plantPools.values())for(let i=0;i<p.roots.length;i++)
-put('shoot',{x:p.offsets[3*i],z:p.offsets[3*i+2]});
+put('shoot',{x:p.offsets[3*i],z:p.offsets[3*i+2],id:p.roots[i],bed:p.roots[i].bed});
 function nearby(kind,x,z,r){
 const out=[];
 for(let i=Math.floor((x-r)/size);i<=Math.floor((x+r)/size);i++)
@@ -15505,7 +15506,7 @@ const n=stroke.points.length;
 if(plan.stone&&addRock(plan.stone.x,plan.stone.z)){
 result.rocks=1;result.members.push({kind:'rock',id:'reef-rock',...plan.stone,count:1});
 }
-if(plan.coral&&commitReefCells(plan.coral,reefBirthTime(),false)){
+if(plan.coral&&commitReefCells(plan.coral,reefBirthTime())){
 const a=reefSeats.at(-1);result.corals=1;
 result.members.push({kind:'coral',id:a.taxonId,x:a.x,z:a.z,count:1});
 }
@@ -15518,13 +15519,13 @@ const plant=plantLagoonCommunity(site.x,site.z,n?4-n:Infinity);
 if(!plant.count)continue;
 const kind=plant.category==='macroalgae'?'macroalgae':'grass';
 habitats[kind]++;habitatPts[kind].push(new V3(site.x,plant.height+.22,site.z));
+lagoonHabitatPlantings.push({id:plant.id,x:site.x,z:site.z,count:plant.count,spread:n?.36:.58,birth:timeU.value});
 result.plants=plant.count;result.members.push({kind:'plant',id:plant.id,x:site.x,z:site.z,count:plant.count});break;
 }
 result.count=result.plants+result.rocks+result.corals;
 if(!result.count)return {...result,ok:false,habitable:false,code:'substrate',reason:'这里没有适合新群落的空地'};
 const point={x,z};lagoonBuiltPatches.push(point);stroke.points.push(point);
 result.cost=n?0:stroke.maxCost;stroke.cost+=result.cost;coins-=result.cost;
-if(!n&&!result.rocks)maybeSpawnFish();
 addDrop(x,z,n?.23:.48,n?.14:.23);dropletSound(true);updateHUD();
 return result;
 }
@@ -16038,6 +16039,7 @@ hole.quaternion.setFromUnitVectors(new V3(0,0,1),normal);
 hole.position.set(x,bed(x,z)+.014,z);
 hole.scale.set(.165,.102,1);
 scene.add(hole);
+return hole;
 }
 const fishes=[];const mixers=[];
 const schoolNames={convict:'潮纹群',scad:'银潮群'};
@@ -16104,8 +16106,8 @@ const bed=residentBedAt(start.x,start.z,timeU.value);
 start.y=sp.bottomGap?bed+sp.bottomGap:clamp(rand(sp.depth[0],sp.depth[1]),Math.min(-.24,bed+.22),-.24);
 if(typeof detailedAnemones!=='undefined'&&detailedAnemones&&sp.key==='clownfish')
 start.y=Math.min(-.24,Math.max(anchor.y+.21,bed+.22));
-if(sp.reaction.mode==='burrow')placeFishBurrow(anchor);
-const fish={g,sp,swimU,updateRig,action:null,pos:start.clone(),vel:new V3(0,0,-1),target:start.clone(),yaw:0,bank:0,pitch:0,
+const burrow=sp.reaction.mode==='burrow'?placeFishBurrow(anchor):null;
+const fish={g,sp,burrow,swimU,updateRig,action:null,pos:start.clone(),vel:new V3(0,0,-1),target:start.clone(),yaw:0,bank:0,pitch:0,
 head:new V3(rand(-0.4,0.4),0,-1).normalize(),spd:sp.speed*0.7,turnRate:0,
 beating:true,thrust:0.5,depthSeed:rand(0,1)*6.28,
 phase:rand(0,1)*6.28,coinT:rand(8,16),arrived:!fromEdge,home:anchor.clone(),targetT:0,grazeT:0,dartT:0,stateT:rand(2,6)};
@@ -16119,29 +16121,10 @@ g.position.copy(fish.pos);
 g.lookAt(fish.head.clone().add(fish.pos));
 fish.vel.copy(fish.head).multiplyScalar(fish.spd);
 if(typeof attachNachatResident==='function')attachNachatResident(fish,m);
+bindLagoonResident(fish,!fromEdge);
 fishes.push(fish);
 updateHUD();
 return fish;
-}
-const reefRecruits=[];
-function maybeSpawnFish(){
-if(!ready||fishes.length+reefRecruits.length>=14)return;
-for(const sp of SPECIES){
-const have=fishes.filter(f=>f.sp===sp).length+reefRecruits.filter(f=>f.sp===sp).length;
-const cap=Math.min(sp.key==='clownfish'?4:3,habitats[sp.need]*(sp.key==='clownfish'?2:1));
-if(have>=cap||reefResources[sp.feed]<.31)continue;
-reefRecruits.push({sp,due:timeU.value+rand(12,28)});
-return;
-}
-}
-function updateReefRecruitment(t){
-if(nightK>0.63)return;
-for(let i=reefRecruits.length-1;i>=0;i--){
-const r=reefRecruits[i];
-if(r.due>t||reefResources[r.sp.feed]<.29)continue;
-reefRecruits.splice(i,1);
-spawnFish(r.sp,true).catch(e=>console.warn('reef recruit',e));
-}
 }
 function lagoonAssetBytes(buffer){
 const bytes=new Uint8Array(buffer);
@@ -16291,7 +16274,7 @@ const school=chromisSchool;
 if(!school)return;
 school.home??=chooseChromisCoral(reefSeats,t);
 const {mesh,home}=school;
-mesh.count=home?chromisCount:0;
+mesh.count=home?lagoonChromisDisplayCount(t,home):0;
 if(!home)return;
 const cue=fishDisturbance;
 if(cue.serial!==school.serial){
@@ -16301,7 +16284,7 @@ if(t-cue.t<.25&&Math.hypot(p.x-home.x,p.z-home.z,.5*(p.y-chromisCoralTop(home)))
 }
 school.phase.value=(t*chromisBeat%1)*Math.PI*2;
 school.amplitude.value=.067+.027*chromisRetreat(t-school.hideAt);
-for(let i=0;i<chromisCount;i++){
+for(let i=0;i<mesh.count;i++){
 const age=t-school.hideAt-.027*(i%6),hidden=chromisRetreat(age);
 const p=chromisPose(home,i,t,hidden,chromisTransform.position);
 chromisPose(home,i,t+.025,chromisRetreat(age+.025),chromisNext);
@@ -16336,7 +16319,7 @@ o.connect(g).connect(lagoonAudio.effects);o.start(t+i*0.07);o.stop(t+i*0.07+0.2)
 }
 const coinEl=document.getElementById('coins'),fishEl=document.getElementById('fishn');
 function updateHUD(bump){
-coinEl.textContent=coins;fishEl.textContent=fishes.length;
+coinEl.textContent=coins;fishEl.textContent=lagoonResidentTotal();
 if(bump){const el=document.getElementById('coinbox');el.classList.remove('bump');void el.offsetWidth;el.classList.add('bump');}
 }
 let tool='map';
@@ -17290,7 +17273,9 @@ return v.kind==='ray'?h+.26+.07*Math.sin(a*1.8)+effort*.065:Math.max(-1.28,h+.73
 }
 function updateVisitors(dt,t){
 for(let i=0;i<visitors.length;i++){
-const v=visitors[i],gait=VISITOR_GAIT[v.kind],route=gait.route,a=t*gait.rate+v.phase;
+const v=visitors[i];
+if(v.ecologyAbsent)continue;
+const gait=VISITOR_GAIT[v.kind],route=gait.route,a=t*gait.rate+v.phase;
 if(v.yaw===undefined){
 v.s=route.arc(gait.rate*8+v.phase)+gait.cruise*(t-8);
 const [x,z,tx,tz]=route.point(v.s);
@@ -17302,7 +17287,7 @@ const fx=Math.sin(v.yaw),fz=Math.cos(v.yaw);
 const cue=typeof fishDisturbance==='undefined'?null:fishDisturbance;
 if(cue&&cue.serial!==v.lastCueSerial&&t-cue.t<.15){
 const dx=v.pos.x-cue.p.x,dz=v.pos.z-cue.p.z,d=Math.hypot(dx,dz);
-if(d<gait.range&&Math.abs(v.pos.y-cue.p.y)<2.9){
+if(d<gait.range*(1-.28*(v.familiarity??0))&&Math.abs(v.pos.y-cue.p.y)<2.9){
 let ex=d>.2?dx/d:fz,ez=d>.2?dz/d:-fx;
 ex+=fx*.5;ez+=fz*.5;const e=Math.hypot(ex,ez)||1;
 v.escapeX=ex/e;v.escapeZ=ez/e;v.escapeT=t;
@@ -17316,6 +17301,11 @@ const [rx,rz,tx,tz]=route.point(v.s);
 v.s+=clamp((v.pos.x-rx)*tx+(v.pos.z-rz)*tz,-.5,1);
 const [cx,cz]=route.point(v.s+gait.look);
 let wx=cx-v.pos.x,wz=cz-v.pos.z;const w=Math.hypot(wx,wz)||1;wx/=w;wz/=w;
+if(v.companion&&pulse===0){
+const d=Math.max(.35,v.pos.distanceTo(camera.position));
+wx=lerp(wx,(camera.position.x-v.pos.x)/d,.21);
+wz=lerp(wz,(camera.position.z-v.pos.z)/d,.21);
+}
 if(pulse>0){
 const ahead=terrainH(v.pos.x+fx*2.5,v.pos.z+fz*2.5);
 const k=Math.min(1,pulse*1.6)*(v.kind==='shark'?smooth(-1.1,-1.7,ahead):1);
@@ -17522,6 +17512,7 @@ const baitPilot={pos:new V3()};
 const baitLast=new V3(),baitAcceleration=new V3(),baitDrawAngles=new V3();
 const schoolPredator=new V3(100,0,100);
 function updateBait(dt,t,render=true){
+if(bait.userData.ecologyAbsent)return;
 baitAccum=Math.min(baitAccum+dt,0.10);
 const step=1/30,{school,reaction}=SILVER_SCAD;
 const willStep=baitAccum>=step;
@@ -17684,6 +17675,7 @@ keepClearOfReef(f.pos,body,f.s,f.pos,reefHeading,1,t);
 }
 }
 function drawBait(dt,t,body,willStep,alpha=1){
+if(bait.userData.ecologyAbsent)return;
 const yawBlend=1-Math.exp(-dt*9.0),bankBlend=1-Math.exp(-dt*5.2);
 for(let i=0;i<BAIT_N;i++){
 const f=baitFish[i];
@@ -18131,7 +18123,7 @@ if(best)return best;
 ndc.set(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2);
 ray.setFromCamera(ndc,camera);
 const groups=visitors.filter(f=>f.g.visible);
-const hits=ray.intersectObjects([bait,...groups.map(f=>f.g)],true);
+const hits=ray.intersectObjects([...(bait.visible?[bait]:[]),...groups.map(f=>f.g)],true);
 if(!hits.length)return null;
 const hit=hits[0];
 if(hit.object===bait)return {pos:baitFish[hit.instanceId].pos,identity:fishIdentity(SILVER_SCAD.name,schoolNames[SILVER_SCAD.key])};
@@ -18183,12 +18175,15 @@ if(dx*dx+dz*dz+dy*dy<r2)startleResident(f,p,strength);
 function tapFish(f,p){
 const at=p.clone();
 at.y=f.pos.y;
-signalFish(at,1);
-if(f.sp)startleResident(f,at,1);
+const stage=typeof recordLagoonFishTap==='function'?recordLagoonFishTap(f,timeU.value):'';
+if(!f.sp&&!f.kind&&typeof recordLagoonPassage==='function')recordLagoonPassage('scad',schoolNames.scad);
+const strength=1-.28*(f.familiarity??0);
+signalFish(at,strength);
+if(f.sp)startleResident(f,at,strength);
 addDrop(f.pos.x,f.pos.z,.28,.10);
 if(f.identity){
 const {name,species,id}=f.identity;
-wildlifeNotice(name+' · '+species+(id?' · '+id:''));
+wildlifeNotice(name+' · '+species+(id?' · '+id:'')+(stage?' · '+stage:''));
 }
 return f;
 }
@@ -18198,6 +18193,7 @@ ndc.set((e.clientX/innerWidth)*2-1,-(e.clientY/innerHeight)*2+1);
 ray.setFromCamera(ndc,camera);
 const event=observeOffshore(ray);
 if(!event)return false;
+recordLagoonPassage(event.kind,event.name);
 wildlifeNotice(event.rarity+' 目击 · '+event.name+(event.count>1?' ×'+event.count:''));
 return true;
 }
@@ -18382,8 +18378,9 @@ return true;
 const burrowIn=.26,burrowOut=.32;
 function updateResidentPlan(f,dt,t){
 const isSchool=f.sp.social==='school';
-const attract=!stagedSchool&&touchPoint&&t<touchUntil;
-const curious=attract&&(f.sp.feed==='plankton'||f.sp.feed==='benthos')&&f.pos.distanceToSquared(touchPoint)<16;
+const companion=!stagedSchool&&f.companion;
+const attract=companion?camera.position:!stagedSchool&&t<touchUntil?touchPoint:null;
+const curious=attract&&(companion||f.sp.feed==='plankton'||f.sp.feed==='benthos')&&f.pos.distanceToSquared(attract)<16;
 let reacted=f.reactT>0;
 if(f.burrowUntil&&t>=f.burrowUntil){
 f.burrowUntil=0;f.g.visible=true;f.g.scale.setScalar(1);f.targetT=0;f.reactMode=null;
@@ -18411,7 +18408,7 @@ const dx=f.target.x-f.pos.x,dz=f.target.z-f.pos.z;
 const remaining=Math.hypot(dx,dz),r=f.route;
 if(r?.idle>0){
 r.idle=Math.max(0,r.idle-dt);
-if(!r.idle)chooseResidentTarget(f,curious?touchPoint:null,t);
+if(!r.idle)chooseResidentTarget(f,curious?attract:null,t);
 }else{
 f.targetT=(f.targetT||0)-dt;
 if(r){
@@ -18421,7 +18418,7 @@ const close=remaining<Math.min(.34,.13+f.sp.speed*.49);
 if(r&&r.kind==='feed'&&close&&f.targetT>0){
 r.idle=rand(.72,2.2);f.grazeT=r.idle;
 if(r.spot){r.visit.push(r.spot);if(r.visit.length>4)r.visit.shift();}
-}else if(close||f.targetT<=0||r?.stalled>3.7)chooseResidentTarget(f,curious?touchPoint:null,t);
+}else if(close||f.targetT<=0||r?.stalled>3.7)chooseResidentTarget(f,curious?attract:null,t);
 }
 }
 swimDir.subVectors(f.target,f.pos);swimDir.y=0;
@@ -19437,31 +19434,19 @@ const {active,elapsed,next}=offshore;
 return {elapsed,wait:active?null:Math.max(0,next-elapsed),active:active?{...active}:null};
 }
 const reefResources={plankton:.79,algae:.74,benthos:.76,detritus:.44};
-let reefEcoTick=0;
-function updateReefResources(dt,t){
-reefEcoTick+=dt;if(reefEcoTick<.50)return;
-const d=reefEcoTick;reefEcoTick=0;
-let p=0,a=0,b=0;
-for(const f of fishes){
-if(f.reactT>0)continue;
-const forage=f.grazeT>0?1:.32;
-if(f.sp.feed==='plankton')p+=forage;
-else if(f.sp.feed==='algae')a+=forage;
-else b+=forage;
-}
-const light=1-.87*nightK, reef=clamp(habitats.coral/9,0,1.3);
-const algaeHabitat=clamp((habitats.rock+habitats.grass*.65+habitats.macroalgae)/9,0,1.3);
-const flow=.50+.50*Math.sin(t*.16);
-const r=reefResources;
-const advance=(v,delta)=>clamp(v+d*delta,.12,1.0);
-r.plankton=advance(r.plankton,.035*(.68+.21*flow-r.plankton)
--.0045*r.plankton*(1.4+p*.39));
-r.algae=advance(r.algae,.023*(.51+.25*light+.16*algaeHabitat-r.algae)
--.0075*a*r.algae);
-r.detritus=advance(r.detritus,.022*(.29+.14*reef+.22*r.algae-r.detritus)
-+.003*(p+a+b)*.13);
-r.benthos=advance(r.benthos,.024*(.50+.32*r.detritus+.10*reef-r.benthos)
--.0055*(b+.65)*r.benthos);
+function stepLagoonResources(r,dt,t,night,shelter,demand){
+const area=kind=>shelter[kind].reduce((sum,p)=>sum+p.amount,0);
+const cover=1-Math.exp(-area('coral')/43),meadow=1-Math.exp(-area('grass')/16);
+const algaeBed=1-Math.exp(-(area('rock')+area('macroalgae')+area('coral')*.11)/12);
+const exchange=.63+.12*Math.sin(t*.16);
+const update=(name,supply,usage)=>{
+const current=r[name];
+r[name]=clamp(current+dt*(.036*(supply-current)-usage*current),.12,1);
+};
+update('plankton',exchange+.16*cover-.07*night,.00065*demand.plankton);
+update('algae',.50+.33*algaeBed+.16*meadow-.18*night,.0025*demand.algae);
+update('detritus',.27+.18*meadow+.17*cover+.20*r.algae+.045*Math.log1p(demand.algae+demand.benthos),0);
+update('benthos',.45+.40*r.detritus+.10*cover,.0013*demand.benthos);
 }
 const fieldSources={
 reef:{title:'莫雷阿珊瑚礁长期观测 · 栖地剖面',url:'https://pmc.ncbi.nlm.nih.gov/articles/PMC9911750/'},
@@ -19541,9 +19526,9 @@ return members;
 function lagoonFieldCounts(){
 const counts=lagoonPlantCounts();
 for(const f of fishes)counts[f.sp.key]=(counts[f.sp.key]||0)+1;
-for(const v of visitors)counts[v.kind]=(counts[v.kind]||0)+1;
+for(const v of visitors)if(!v.ecologyAbsent)counts[v.kind]=(counts[v.kind]||0)+1;
 for(const seat of reefSeats)counts[seat.taxonId]=(counts[seat.taxonId]||0)+1;
-counts.scad=baitFish.length;
+counts.scad=lagoonVisits.scad.present?baitFish.length:0;
 counts.chromis=typeof chromisSchool==='undefined'?0:chromisSchool?.mesh.count||0;
 counts.orca=offshore.active?.count||0;
 counts['host-anemone']=habitatPts.anemone.length;
@@ -19555,7 +19540,512 @@ for(const [category,rows] of Object.entries(lagoonLibraries)){
 catalog[category]=rows.map(row=>category==='communities'?{...row,members:lagoonMembersOf(row.id)}:
 {...row,habitats:lagoonCommunityIds(row,category)});
 }
-return JSON.parse(JSON.stringify({...catalog,associations:LAGOON_ASSOCIATIONS,counts:lagoonFieldCounts(),resourceLevels:reefResources}));
+return JSON.parse(JSON.stringify({...catalog,associations:LAGOON_ASSOCIATIONS,counts:lagoonFieldCounts(),resourceLevels:reefResources,population:lagoonCensus(),wildlife:lagoonWildlifeCensus()}));
+}
+const LAGOON_ECOLOGY_STEP=1;
+const residentSpecies=[...SPECIES,{
+key:'chromis',need:'branch',feed:'plankton',depth:[-2.7,-.85],homeR:1.55,social:'school'
+}];
+const lagoonStockRate={clownfish:2.05,convict:1.20,butterfly:.23,shrimpgoby:1.55,moorish:.22,chromis:1.7};
+const lagoonStartingResidents=[0,0,1,1,1,2,2,4,3];
+const lagoonStock=Object.fromEntries(residentSpecies.map((sp,i)=>[sp.key,{
+adults:sp.key==='chromis'?24:lagoonStartingResidents.filter(id=>id===i).length,young:0,capacity:0
+}]));
+let lagoonPopulationCarry=0,lagoonPopulationTime=0;
+let lagoonPlantShelterRevision=-1,lagoonPlantShelter=[];
+function lagoonFishPlantShelter(){
+if(lagoonPlantShelterRevision===grassRootVersion)return lagoonPlantShelter;
+lagoonPlantShelterRevision=grassRootVersion;
+const beds=new Map();
+function add(x,z,kind){
+const key=kind+'/'+Math.floor(x/1.6)+'/'+Math.floor(z/1.6);
+const bed=beds.get(key);
+if(bed)bed.amount++;
+else beds.set(key,{x,z,kind,amount:1});
+}
+for(let i=0;i<grassLeaves;i++)if(grassShootRefs[i]!==grassShootRefs[i-1])
+add(grassOff[3*i],grassOff[3*i+2],'grass');
+for(const pool of plantPools.values())for(let i=0;i<pool.roots.length;i++){
+const kind=getLagoonPlant(pool.roots[i].id).category==='seagrass'?'grass':'macroalgae';
+add(pool.offsets[3*i],pool.offsets[3*i+2],kind);
+}
+lagoonPlantShelter=Array.from(beds.values(),bed=>({...bed,amount:1-Math.exp(-bed.amount/9)}));
+return lagoonPlantShelter;
+}
+function sampleLagoonShelters(t){
+const shelter={anemone:[],grass:[],rock:[],coral:[],branch:[],macroalgae:[]};
+const put=(kind,x,z,amount)=>{
+const depth=-sandStructuralH(x,z);
+if(depth>.29)shelter[kind].push({x,z,depth,amount});
+};
+for(const p of habitatPts.anemone)put('anemone',p.x,p.z,1);
+for(const rock of reefBedrock)put('rock',rock.x,rock.z,rock.radius**2*smooth(.25,1.8,t-rock.birth));
+for(const reef of reefSeats){
+const shape=reef.family==='branch'||reef.family==='plate'?1.8:reef.family==='encrusting'?.60:1;
+const amount=Math.max(.16,reef.width**2)*shape*smooth(0,2.4,t-reef.growthBirth);
+put('coral',reef.x,reef.z,amount);
+if(reef.family==='branch')put('branch',reef.x,reef.z,amount);
+}
+for(const bed of lagoonFishPlantShelter())put(bed.kind,bed.x,bed.z,bed.amount);
+return shelter;
+}
+function lagoonShelterAmount(places,sp){
+const comfortable=-sp.depth[0],required=-sp.depth[1];
+return places.reduce((sum,p)=>sum+p.amount*smooth(required+.08,comfortable+.14,p.depth)*
+(1-.32*smooth(comfortable+1.6,comfortable+4.5,p.depth)),0);
+}
+function lagoonStockCapacity(sp,shelter,resources,night){
+const available=lagoonShelterAmount(shelter[sp.need],sp);
+const crowd=sp.social==='school'?1.40:sp.social==='pair'?1.14:1;
+const territory=1+.17*Math.max(0,sp.homeR-1);
+const food=resources[sp.feed],usableFood=smooth(.12,.77,food);
+return lagoonStockRate[sp.key]*available*crowd/territory*usableFood*(1-.12*night);
+}
+function advanceLagoonStock(stock,capacity,dt){
+const ratio=(stock.adults+stock.young)/Math.max(1,capacity);
+const replacement=stock.adults*.001*(1-smooth(capacity,capacity+1,stock.adults));
+const settlers=(Math.max(0,capacity-stock.adults-stock.young)*(.42+.58*Math.min(1,ratio))*.045+replacement)*dt;
+const mature=stock.young*(1-Math.exp(-dt/15));
+const departure=Math.min(stock.adults,Math.max(0,stock.adults-capacity)*(1-Math.exp(-dt/54))+stock.adults*.001*dt);
+stock.young+=settlers-mature;
+stock.adults+=mature-departure;
+stock.capacity=capacity;
+}
+function lagoonCensus(){
+return Object.fromEntries(residentSpecies.map(({key})=>{
+const {adults,capacity}=lagoonStock[key],gap=capacity-adults;
+return [key,{count:Math.round(adults),capacity:Math.round(capacity),
+trend:Math.abs(gap)<.8?'大致稳定':gap>0?'逐渐增加':'逐渐减少'}];
+}));
+}
+function lagoonResidentTotal(){
+return residentSpecies.reduce((sum,{key})=>sum+Math.round(lagoonStock[key].adults),0);
+}
+function advanceLagoonFoodWeb(at,night){
+const shelter=sampleLagoonShelters(at);
+const grazing={plankton:0,algae:0,benthos:0};
+for(const sp of residentSpecies)grazing[sp.feed]+=lagoonStock[sp.key].adults*(sp.key==='chromis'?.24:1);
+stepLagoonResources(reefResources,LAGOON_ECOLOGY_STEP,at,night,shelter,grazing);
+for(const sp of residentSpecies){
+const stock=lagoonStock[sp.key],capacity=lagoonStockCapacity(sp,shelter,reefResources,night);
+advanceLagoonStock(stock,capacity,LAGOON_ECOLOGY_STEP);
+}
+return shelter;
+}
+function updateLagoonEcology(dt,t){
+lagoonPopulationCarry+=dt;
+while(lagoonPopulationCarry+1e-9>=LAGOON_ECOLOGY_STEP){
+lagoonPopulationCarry=Math.max(0,lagoonPopulationCarry-LAGOON_ECOLOGY_STEP);
+lagoonPopulationTime+=LAGOON_ECOLOGY_STEP;
+const at=t-lagoonPopulationCarry,shelter=advanceLagoonFoodWeb(at,nightK);
+const habitat=Object.fromEntries(['rock','coral'].map(kind=>[
+kind,shelter[kind].reduce((sum,p)=>sum+p.amount,0)
+]));
+let sand=0;
+for(let x=-10;x<=10;x+=4)for(let z=5;z<=11;z+=3){
+const cell=gridReef({x,z}),depth=-sandStructuralH(x,z);
+if(depth>1.3&&depth<5.4&&!reefPlaced.has(reefPatchKey(cell.x,cell.z)))sand++;
+}
+habitat.sand=sand/18;
+updateLagoonVisits(lagoonPopulationTime,habitat,reefResources,lagoonResidentTotal(),nightK);
+updateLagoonFishMemories(LAGOON_ECOLOGY_STEP,at,shelter);
+maybeHintLagoonVisits(lagoonPopulationTime,habitat,reefResources);
+updateHUD();
+}
+}
+const LAGOON_RESIDENT_DETAIL={mobile:[10,12,14],desktop:[16,20,24]};
+let nextLagoonResidentView=0;
+function lagoonResidentDetailBudget(mobile,tier){
+return LAGOON_RESIDENT_DETAIL[mobile?'mobile':'desktop'][tier];
+}
+function lagoonDetailAllocation(species,stock,limit){
+const wanted=species.map(sp=>Math.round(stock[sp.key].adults));
+const shown=wanted.map(n=>Number(n>0));
+for(let slots=limit-shown.reduce((sum,n)=>sum+n,0);slots>0;slots--){
+let best=-1;
+for(let i=0;i<species.length;i++)
+if(shown[i]<wanted[i]&&(best===-1||wanted[i]/(shown[i]+1)>wanted[best]/(shown[best]+1)))best=i;
+if(best===-1)break;
+shown[best]++;
+}
+return shown;
+}
+function retireLagoonResident(fish){
+fishes.splice(fishes.indexOf(fish),1);
+fish.g.removeFromParent();
+fish.burrow?.removeFromParent();
+fish.g.traverse(node=>{
+node.skeleton?.dispose();
+node.material?.dispose();
+});
+}
+function updateLagoonResidentViews(t){
+if(compareMode||!ready)return;
+const mobile=Boolean(mobileResolution),limit=lagoonResidentDetailBudget(mobile,glowTier);
+const farthest=group=>group.reduce((prior,f)=>!prior||f.pos.distanceToSquared(camera.position)>
+prior.pos.distanceToSquared(camera.position)?f:prior,null);
+while(fishes.length>limit)retireLagoonResident(farthest(fishes));
+const retiring=fishes.find(f=>f.retireAt!==undefined);
+if(retiring){
+const age=t-retiring.retireAt;
+if(age>=5)retireLagoonResident(retiring);
+else retiring.g.scale.setScalar(1-.94*smooth(0,5,age));
+return;
+}
+if(t<nextLagoonResidentView)return;
+nextLagoonResidentView=t+2.6;
+const allocation=lagoonDetailAllocation(SPECIES,lagoonStock,limit);
+for(let i=0;i<SPECIES.length;i++){
+const current=fishes.filter(f=>f.sp===SPECIES[i]);
+if(current.length<=allocation[i])continue;
+farthest(current).retireAt=t;
+return;
+}
+if(fishes.length>=limit)return;
+const missing=SPECIES.find((sp,i)=>fishes.filter(f=>f.sp===sp).length<allocation[i]);
+if(missing)spawnFish(missing,true).catch(error=>console.warn('鱼类补员显示失败',missing.key,error));
+}
+function lagoonChromisDisplayCount(t,home){
+if(compareMode)return chromisCount;
+const mobile=Boolean(mobileResolution);
+const far=camera.position.distanceToSquared(home.habitat)>110;
+const budget=mobile?(far?12:20):(far?18:chromisCount);
+return Math.min(budget,Math.round(lagoonStock.chromis.adults));
+}
+const LAGOON_VISIT_BOOST_AFTER=75,LAGOON_VISIT_ASSURED_AFTER=240;
+const lagoonVisitTiming={
+ray:{stay:70,soon:38,late:142},
+shark:{stay:85,soon:48,late:183},
+scad:{stay:96,soon:25,late:95}
+};
+const lagoonVisits=Object.fromEntries([['ray:1','ray'],['ray:2','ray'],['shark:1','shark'],['scad','scad']].map(([id,kind],i)=>[
+id,{kind,present:true,next:lagoonVisitTiming[kind].stay+6*i,number:0}
+]));
+function lagoonVisitorAttraction(kind,habitat,resources,prey,night){
+if(kind==='ray')return (.68*resources.benthos+.24*(1-Math.exp(-habitat.rock/7))+.08*(habitat.sand??.6))*
+(.86+.14*night);
+if(kind==='shark')return (.55*(1-Math.exp(-prey/22))+.45*(1-Math.exp(-habitat.coral/55)))*(.70+.30*night);
+return (.72*resources.plankton+.28*(1-Math.exp(-habitat.coral/55)))*(.78+.22*night);
+}
+function advanceLagoonVisit(state,t,attraction,familiarity,seed){
+if(!state.present&&attraction>=.19)state.eligibleSince??=t;
+else state.eligibleSince=undefined;
+const waitSince=t-(state.eligibleSince??t),assured=waitSince>=LAGOON_VISIT_ASSURED_AFTER;
+if(t<state.next&&!assured)return;
+const {stay,soon,late}=lagoonVisitTiming[state.kind];
+const variation=.84+.32*hash2(state.number,seed);
+const draw=hash2(state.number++ +123,seed+21);
+const wait=(lerp(late,soon,attraction)*variation)*(1-.36*familiarity);
+if(state.present){
+state.present=false;state.next=t+wait;
+}else if(attraction>=.19&&(assured||draw<clamp(.17+.85*attraction+.19*familiarity+
+.42*smooth(LAGOON_VISIT_BOOST_AFTER,LAGOON_VISIT_ASSURED_AFTER,waitSince),0,.98))){
+state.present=true;state.next=t+stay*variation;state.eligibleSince=undefined;
+}else state.next=t+Math.max(14,wait*.46);
+}
+function updateLagoonVisits(at,habitat,resources,prey,night){
+for(const [i,[id,state]] of Object.entries(lagoonVisits).entries()){
+const attraction=lagoonVisitorAttraction(state.kind,habitat,resources,prey,night);
+const channel=state.kind==='scad'?lagoonEcologyFlow(3,10):null;
+const flow=channel?(.72+.28*smooth(.018,.19,Math.hypot(channel.vx,channel.vz))):1;
+const record=lagoonWildlife.records[id];
+const familiarity=record?lagoonRememberedScore(record,lagoonWildlife.day):0;
+advanceLagoonVisit(state,at,attraction*flow,familiarity,13+i*83);
+}
+}
+const LAGOON_WILDLIFE_HINT_COOLDOWN=180,LAGOON_WILDLIFE_HINT_LIMIT=2;
+let lagoonHintAt=95,lagoonHintCount=0;
+function maybeHintLagoonVisits(at,habitat,resources){
+if(compareMode||lagoonHintCount>=LAGOON_WILDLIFE_HINT_LIMIT||at<lagoonHintAt)return;
+if(habitatGesture||offshoreToastUntil>timeU.value||document.getElementById('field-guide').open)return;
+const known=Object.values(lagoonWildlife.records).some(row=>row.kind==='ray'&&row.lastSeen!==null);
+if(known||lagoonVisits['ray:1'].present||habitat.sand<.40||resources.benthos<.40)return;
+wildlifeNotice('这片沙地也许会引来魟鱼');
+lagoonHintAt=at+LAGOON_WILDLIFE_HINT_COOLDOWN;lagoonHintCount++;
+}
+function applyLagoonVisitViews(){
+if(compareMode||stagedSchool)return;
+for(const v of visitors){
+const schedule=lagoonVisits[v.wildlifeId],absent=!schedule.present;
+if(v.ecologyAbsent===absent)continue;
+if(v.ecologyAbsent!==undefined&&v.pos.distanceToSquared(camera.position)<64){
+v.visitTransitionAt??=timeU.value+12;
+if(timeU.value<v.visitTransitionAt)continue;
+}
+v.visitTransitionAt=undefined;
+v.ecologyAbsent=absent;
+v.g.visible=!absent&&(v.kind!=='shark'||Boolean(v.model));
+}
+if(visitors.find(v=>v.kind==='shark')?.ecologyAbsent)schoolPredator.set(100,0,100);
+bait.userData.ecologyAbsent=!lagoonVisits.scad.present;
+bait.visible=lagoonVisits.scad.present;
+}
+const LAGOON_FAMILIARITY_STAGES=[0,.20,.45,.68,.86];
+const LAGOON_FAMILIARITY_NAMES=['陌生','眼熟','熟悉','亲近','信任'];
+const LAGOON_MEMORY_DAYS={ray:21,shark:21,scad:14};
+const LAGOON_WILDLIFE_SAVE='lagoon-wildlife-v1';
+const LAGOON_GAME_DAY_SECONDS=600,LAGOON_DAILY_EFFORT_DECAY=.55;
+function lagoonRememberedScore(record,day){
+const floor=LAGOON_FAMILIARITY_STAGES[record.stage];
+const halfLife=LAGOON_MEMORY_DAYS[record.kind]??7;
+return floor+(record.score-floor)*2**(-Math.max(0,day-record.updated)/halfLife);
+}
+function lagoonCurrentFear(record,t){
+return (record.fear??0)*2**(-Math.max(0,t-(record.startledAt??t))/5);
+}
+function makeLagoonMemory(kind,label,settled=false){
+return {kind,label,settled,score:0,stage:0,updated:0,lastSeen:null};
+}
+function interactWithLagoonFish(record,event,day,t){
+if(event==='tap'){
+if(t-(record.tappedAt??-Infinity)<1.70)event='startle';
+record.tappedAt=t;
+}
+if(event==='startle'){
+record.fear=clamp(lagoonCurrentFear(record,t)+.40,0,1);
+record.startledAt=t;
+return;
+}
+let increment={tap:.054,toy:.115,quiet:.003}[event];
+if(event==='tap'||event==='toy'){
+const today=Math.floor(day);
+if(record.actionDay!==today){record.actionDay=today;record.actions=0;}
+increment/=1+LAGOON_DAILY_EFFORT_DECAY*record.actions++;
+}
+record.score=clamp(lagoonRememberedScore(record,day)+increment*(1-.45*lagoonCurrentFear(record,t)),0,1);
+record.updated=day;
+const stage=LAGOON_FAMILIARITY_STAGES.findLastIndex(floor=>record.score>=floor);
+record.stage=Math.max(stage,record.stage);
+}
+function lagoonSettlementCheck(record,fits){
+if(record.settled)return true;
+record.suitableTurns=fits?(record.suitableTurns??0)+1:0;
+if(record.suitableTurns>=2)record.settled=true;
+return record.settled;
+}
+function encodeLagoonWildlife(records,day,simulation){
+const entries=Object.fromEntries(Object.entries(records).map(([id,r])=>[id,{
+kind:r.kind,label:r.label,settled:r.settled,score:r.score,stage:r.stage,updated:r.updated,lastSeen:r.lastSeen,actionDay:r.actionDay,actions:r.actions
+}]));
+return JSON.stringify({version:1,day,entries,simulation});
+}
+function decodeLagoonWildlife(value){
+const saved=JSON.parse(value);
+if(saved?.version!==1||!Number.isFinite(saved.day)||saved.day<0) return {day:0,entries:{}};
+const entries=Object.fromEntries(Object.entries(saved.entries??{}).filter(([id,r])=>
+/^[a-z]+:(?:[1-9][0-9]*|school|passage)$/.test(id)&&r?.kind===id.split(':')[0]&&typeof r.label==='string'&&
+typeof r.settled==='boolean'&&Number.isInteger(r.stage)&&r.stage>=0&&r.stage<LAGOON_FAMILIARITY_STAGES.length&&
+Number.isFinite(r.score)&&r.score>=LAGOON_FAMILIARITY_STAGES[r.stage]&&r.score<=1&&
+Number.isFinite(r.updated)&&r.updated>=0&&r.updated<=saved.day&&
+(r.lastSeen===null||Number.isFinite(r.lastSeen)&&r.lastSeen>=0&&r.lastSeen<=saved.day)&&
+(r.actionDay===undefined||Number.isInteger(r.actionDay)&&r.actionDay>=0&&r.actionDay<=saved.day&&
+Number.isInteger(r.actions)&&r.actions>=0)));
+return {day:saved.day,entries,simulation:saved.simulation};
+}
+const lagoonWildlife={day:0,records:{},dirty:false,saveAt:0,lastEye:null,storage:null,storageKey:LAGOON_WILDLIFE_SAVE,clock:null};
+function restoreLagoonWildlife(host,clock=()=>Date.now()/1000){
+if(compareMode)return;
+try{
+lagoonWildlife.storage=host.localStorage;lagoonWildlife.clock=clock;
+const location=host.location?.pathname??'/';
+lagoonWildlife.storageKey=LAGOON_WILDLIFE_SAVE+location.replace(/\/(?:index\.html)?$/,'');
+const saved=decodeLagoonWildlife(lagoonWildlife.storage.getItem(lagoonWildlife.storageKey));
+const offline=lagoonOfflineProgress(saved.simulation?.savedAt,clock());
+Object.assign(lagoonWildlife,{day:saved.day+offline.days,records:saved.entries});
+if(saved.simulation?.world)restoreLagoonHabitat(saved.simulation.world,offline);
+}catch(error){console.warn('鱼类来访记录读取失败',error);}
+}
+function saveLagoonWildlife(force=false){
+if(!lagoonWildlife.storage||(!force&&!lagoonWildlife.dirty))return;
+try{
+lagoonWildlife.storage.setItem(lagoonWildlife.storageKey,
+encodeLagoonWildlife(lagoonWildlife.records,lagoonWildlife.day,{
+savedAt:lagoonWildlife.clock(),world:captureLagoonHabitat()
+}));
+}catch(error){
+console.warn('鱼类来访记录保存失败',error);
+return;
+}
+lagoonWildlife.dirty=false;
+}
+function bindLagoonFishRecord(fish,id,settled){
+const kind=fish.sp?.key??fish.kind;
+fish.wildlifeId=id;
+return lagoonWildlife.records[id]??=makeLagoonMemory(kind,fish.identity.name,settled);
+}
+function bindLagoonResident(fish,settled){
+let slot=1;
+while(fishes.some(f=>f.wildlifeId===fish.sp.key+':'+slot))slot++;
+if(fish.identity.group)fish.identity.name+=' '+slot+' 号';
+const record=bindLagoonFishRecord(fish,fish.sp.key+':'+slot,settled);
+fish.identity={...fish.identity,name:record.label,id:String(slot)+' 号'};
+}
+function bindLagoonVisitors(){
+const identities={};
+for(const fish of visitors){
+const number=(identities[fish.kind]??0)+1;
+identities[fish.kind]=number;
+bindLagoonFishRecord(fish,fish.kind+':'+number,false);
+}
+}
+function lagoonMarkSighted(record){
+record.lastSeen=lagoonWildlife.day;
+lagoonWildlife.dirty=true;
+}
+function recordLagoonFishTap(fish,t){
+if(compareMode)return '';
+const row=lagoonWildlife.records[fish.wildlifeId];
+if(!row)return '';
+lagoonMarkSighted(row);
+interactWithLagoonFish(row,'tap',lagoonWildlife.day,t);
+return LAGOON_FAMILIARITY_NAMES[row.stage];
+}
+function recordLagoonPassage(kind,label){
+if(compareMode)return;
+const id=kind+(kind==='scad'?':school':':passage');
+const row=lagoonWildlife.records[id]??=makeLagoonMemory(kind,label);
+lagoonMarkSighted(row);
+}
+function updateLagoonFishMemories(dt,t,shelter){
+if(compareMode)return;
+const state=lagoonWildlife;
+state.day+=dt/LAGOON_GAME_DAY_SECONDS;
+state.dirty=true;
+const eye=camera.position,last=state.lastEye;
+const motion=last?eye.distanceTo(last)/dt:Infinity;
+state.lastEye=eye.clone();
+for(const f of [...fishes,...visitors]){
+const row=state.records[f.wildlifeId];
+if(!row)continue;
+if(f.sp&&!row.settled&&t>=(f.nextHomeCheck??0)){
+f.nextHomeCheck=t+12;
+const beds=shelter[f.sp.need];
+const claimants=fishes.filter(peer=>peer!==f&&peer.sp===f.sp&&peer.home.distanceToSquared(f.home)<.30).length;
+const near=beds.filter(p=>Math.hypot(p.x-f.home.x,p.z-f.home.z)<1.95);
+lagoonSettlementCheck(row,lagoonShelterAmount(near,f.sp)>.26&&reefResources[f.sp.feed]>.29&&
+lagoonStock[f.sp.key].capacity>claimants+.70);
+}
+const distance=f.pos.distanceToSquared(eye),submerged=eye.y<-.12;
+const nearby=f.g.visible&&!f.ecologyAbsent&&distance<9&&submerged;
+if(f.g.visible&&!f.ecologyAbsent&&distance<95)lagoonMarkSighted(row);
+if(nearby&&motion>2&&distance<3)interactWithLagoonFish(row,'startle',state.day,t);
+if(nearby&&motion<.70&&lagoonCurrentFear(row,t)<.25)
+interactWithLagoonFish(row,'quiet',state.day,t);
+for(const toy of nearby?lagoonToys:[]){
+if(!toy.landed||toy.clearing||f.pos.distanceToSquared(toy.water)>2.25)continue;
+f.wildlifeToys??=new WeakSet();
+if(!f.wildlifeToys.has(toy)&&lagoonCurrentFear(row,t)<.25){
+interactWithLagoonFish(row,'toy',state.day,t);
+f.wildlifeToys.add(toy);
+}
+}
+f.familiarity=lagoonRememberedScore(row,state.day)*(1-lagoonCurrentFear(row,t));
+f.companion=f.g.visible&&submerged&&distance>1.3&&distance<25&&motion<1.10&&f.familiarity>.63;
+}
+if(t>=state.saveAt){state.saveAt=t+18;saveLagoonWildlife();}
+}
+function lagoonWildlifeCensus(){
+const details={};
+for(const sp of residentSpecies)details[sp.key]={type:'常驻',individuals:[]};
+for(const kind of ['ray','shark','scad'])details[kind]={type:'时段访客',individuals:[]};
+details.orca={type:'离岸过客',individuals:[]};
+details.ray.hint='留下连通的浅沙地，也给底栖小动物留一些碎石。';
+details.shark.hint='保留靠近外礁的通道。礁边的小鱼丰富时更容易见到。';
+details.scad.hint='在礁前留出开阔水面，傍晚可留意水道里的鱼群。';
+details.chromis.hint='枝状珊瑚给鱼群提供躲藏处。';
+for(const [id,row] of Object.entries(lagoonWildlife.records)){
+if(row.lastSeen===null)continue;
+const detail=details[row.kind];
+if(!detail)continue;
+detail.individuals.push({id,name:row.label,settled:row.settled,
+daysAgo:Math.max(0,lagoonWildlife.day-row.lastSeen),
+stage:id.endsWith(':school')||id.endsWith(':passage')?null:LAGOON_FAMILIARITY_NAMES[row.stage]});
+}
+for(const entry of Object.values(details))entry.individuals.sort((a,b)=>a.daysAgo-b.daysAgo);
+return details;
+}
+const LAGOON_OFFLINE_CAP_SECONDS=12*60*60,LAGOON_OFFLINE_GROWTH_MAX=120;
+function lagoonOfflineProgress(savedAt,now){
+const seconds=Number.isFinite(savedAt)?clamp(now-savedAt,0,LAGOON_OFFLINE_CAP_SECONDS):0;
+return {days:seconds/86400,growth:Math.min(LAGOON_OFFLINE_GROWTH_MAX,seconds*.08)};
+}
+function captureLagoonHabitat(){
+return {
+clock:timeU.value,serial:reefSerial,coins,
+rocks:reefBedrock.filter(r=>!r.seeded).map(({x,z,birth,settleAt,recruited})=>({x,z,birth,settleAt,recruited})),
+coral:reefSeats.filter(s=>reefBirths.get(s.key)>=0).map(s=>({
+key:s.key,id:reefPlaced.get(s.key),seed:s.stampSeed,role:s.stampRole,
+birth:reefBirths.get(s.key),growthBirth:s.growthBirth
+})),
+plants:lagoonHabitatPlantings,patches:lagoonBuiltPatches,
+stock:lagoonStock,food:reefResources
+};
+}
+function restoreLagoonHabitat(world,offline){
+if(!world||!Number.isFinite(world.clock)||world.clock<0||
+![world.rocks,world.coral,world.plants,world.patches].every(Array.isArray))return;
+timeU.value=world.clock+offline.growth;
+for(const rock of world.rocks??[]){
+if(!Number.isFinite(rock.x)||!Number.isFinite(rock.z)||!addRock(rock.x,rock.z))continue;
+const saved=reefBedrock.at(-1);
+saved.birth=Number.isFinite(rock.birth)?rock.birth:timeU.value;
+saved.settleAt=Number.isFinite(rock.settleAt)?rock.settleAt:timeU.value;
+saved.recruited=Boolean(rock.recruited);
+}
+for(const stamp of world.coral??[]){
+if(reefPlaced.size>=REEF_MAX||reefPlaced.has(stamp.key)||typeof stamp.key!=='string')continue;
+const [x,z]=stamp.key.split(',').map(Number);
+if(!Number.isInteger(x)||!Number.isInteger(z)||Math.abs(x*REEF_CELL)>28||z*REEF_CELL>32||
+!Number.isInteger(stamp.id)||!reefTiles[stamp.id]||
+![stamp.seed,stamp.birth,stamp.growthBirth].every(Number.isFinite))continue;
+const role=['anchor','mid','satellite','carpet'].includes(stamp.role)?stamp.role:null;
+stampCoral({x,z,role,growthBirth:stamp.growthBirth},stamp.id,stamp.seed,stamp.birth);
+}
+if(Number.isInteger(world.serial)&&world.serial>=reefSerial)reefSerial=world.serial;
+refreshLiveReefFoundation(timeU.value);
+for(const plant of world.plants??[]){
+const entry=getLagoonPlant(plant.id);
+if(!entry||!Number.isFinite(plant.x)||!Number.isFinite(plant.z)||!Number.isInteger(plant.count)||plant.count<1)continue;
+const {id,x,z,count}=plant;
+const refuge=lagoonPlantSiteAt(id,x,z).ok?plant:lagoonPlantRefuge(x,z,(px,pz)=>{
+const site=lagoonPlantSiteAt(id,px,pz);
+return site.ok?site.height:null;
+});
+if(!refuge)continue;
+const before=grassLeaves,pool=plantPools.get(entry.form+':'+entry.shape.variant),prior=pool?.roots.length??0;
+const restored=plantLagoonSpecies(id,refuge.x,refuge.z,Math.min(count,entry.community?.units??count),
+plant.spread===.36?.36:.58,lagoonCommunitySeed(refuge.x,refuge.z));
+if(restored){
+const planted=plantPools.get(entry.form+':'+entry.shape.variant);
+const birth=Number.isFinite(plant.birth)?plant.birth:timeU.value;
+for(let i=before;i<grassLeaves;i++)grassData[4*i+2]=birth;
+if(grassLeaves>before)uploadGrass();
+if(planted){
+for(let i=prior;i<planted.roots.length;i++)planted.data[4*i+3]=birth;
+uploadLagoonPlantPool(planted);
+}
+const kind=entry.category==='seagrass'?'grass':'macroalgae';
+habitats[kind]++;
+habitatPts[kind].push(new V3(refuge.x,terrainH(refuge.x,refuge.z)+.22,refuge.z));
+lagoonHabitatPlantings.push({id,x:refuge.x,z:refuge.z,count:restored,spread:plant.spread,birth});
+}
+}
+for(const p of world.patches??[])if(Number.isFinite(p.x)&&Number.isFinite(p.z))lagoonBuiltPatches.push({x:p.x,z:p.z});
+if(Number.isFinite(world.coins)&&world.coins>=0)coins=world.coins;
+for(const [key,stock] of Object.entries(lagoonStock)){
+const saved=world.stock?.[key];
+if(saved&&[saved.adults,saved.young,saved.capacity].every(v=>Number.isFinite(v)&&v>=0&&v<2000))Object.assign(stock,saved);
+}
+for(const name of Object.keys(reefResources)){
+const resource=world.food?.[name];
+if(Number.isFinite(resource))reefResources[name]=clamp(resource,.12,1);
+}
+for(let i=1;i<=Math.floor(offline.growth);i++){
+const at=world.clock+i;
+advanceLagoonFoodWeb(at,.30);
+updateRockColonization(at);
+}
+refreshLiveReefFoundation(timeU.value);
 }
 function stageComparisonFish(){
 const goby=fishes.find(f=>f.sp.key==='shrimpgoby');
@@ -20738,7 +21228,23 @@ const options=record.members.filter(m=>m.local===false);
 if(options.length)fact('其他展陈 / 过客',options.map(m=>m.name).join('、'));
 fact('资源',record.resources.map(id=>snapshot.resources.find(r=>r.id===id).name).join('、'));
 }
-if(plant||coral||group==='animals')fact('场中数量',String(snapshot.counts[record.id]||0));
+const population=group==='animals'?snapshot.population[record.id]:null;
+if(population){
+fact('现有约',population.count+' 只');
+fact('这里大约能养',population.capacity+' 只');
+fact('近期变化',population.trend);
+}else if(plant||coral||group==='animals')fact('场中数量',String(snapshot.counts[record.id]||0));
+const wildlife=group==='animals'?snapshot.wildlife[record.id]:null;
+if(wildlife){
+fact('来去习惯',wildlife.type);
+fact('怎样更容易见到',wildlife.hint);
+if(!wildlife.individuals.length)fact('最近见到','还没见过');
+for(const row of wildlife.individuals.slice(0,4)){
+const ago=row.daysAgo<.05?'刚刚':row.daysAgo<1?'今天':Math.floor(row.daysAgo)+' 天前';
+const home=row.settled?'已定居':wildlife.type==='常驻'?'来访':'';
+fact(row.name, [ago,row.stage,home].filter(Boolean).join(' · '));
+}
+}
 if(group==='resources')fact('当前相对容量',Math.round(100*snapshot.resourceLevels[record.id])+'%');
 for(const edge of snapshot.associations.filter(e=>e.from===record.id)){
 fact('互动',edge.relation+' · '+snapshot.animals.find(e=>e.id===edge.to).name);
@@ -22294,8 +22800,13 @@ addRock(3.8,7.5,true);addRock(-10.0,6.2,true);addRock(12,6,true);
 seedLagoonReefs();refreshLiveReefFoundation(0);
 seedLagoonPlants();
 addLagoonAnemone(-3.0,4.2);addLagoonAnemone(4.3,1.8);
+if(!compareMode){
+restoreLagoonWildlife(window);
+addEventListener('pagehide',()=>saveLagoonWildlife(true));
+}
+bindLagoonVisitors();
 ready=true;
-[0,0,1,1,1,2,2,4,3].forEach(i=>spawnFish(SPECIES[i],false).catch(function(e){if(window.__bootErr)window.__bootErr('fish load failed');}));
+lagoonStartingResidents.forEach(i=>spawnFish(SPECIES[i],false).catch(function(e){if(window.__bootErr)window.__bootErr('fish load failed');}));
 updateHUD();
 function resize(){
 const w=innerWidth,h=innerHeight;
@@ -22361,8 +22872,10 @@ ambientAt=t+rand(2.4,5.5);
 addDrop(rand(-18,18),rand(-8,18),0.30,0.032,false);
 }
 mixers.forEach(m=>m.update(dt));
-updateReefResources(dt,t);updateReefRecruitment(t);updateRockColonization(t);
+updateLagoonEcology(dt,t);updateRockColonization(t);
+applyLagoonVisitViews();
 stepReefSwimmers(dt,t);
+updateLagoonResidentViews(t);
 advanceLagoonSand(dt,t);
 advanceLagoonFlow(t);
 updateChromisSchool(t);
@@ -22470,7 +22983,7 @@ retry.disabled=true;
 notice.hidden=true;
 try{
 const shark=await loadLagoonShark();
-shark.g.visible=!stagedSchool;
+shark.g.visible=!stagedSchool&&!shark.ecologyAbsent;
 }catch(error){
 console.warn('鲨鱼模型加载失败',error);
 notice.hidden=false;
