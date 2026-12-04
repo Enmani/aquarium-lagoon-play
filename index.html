@@ -12472,8 +12472,23 @@ function plantHardCoralBlocked(x,z){
 const key=Math.floor(x/GRASS_REEF_BIN)+','+Math.floor(z/GRASS_REEF_BIN);
 return !!grassReefBins.get(key)?.some(b=>(x-b.x)**2+(z-b.z)**2<b.core)||lagoonPendingFootprint(x,z,true);
 }
+let lagoonPlantRelocations=0;
+function lagoonPlantRefuge(x,z,accept){
+const turn=hash2(x*19,z*17)*Math.PI*2;
+for(const distance of [.27,.52,.79,1.10,1.48]){
+for(let i=0;i<8;i++){
+const angle=turn+i*Math.PI/4;
+const px=x+Math.cos(angle)*distance,pz=z+Math.sin(angle)*distance;
+const height=accept(px,pz);
+if(height!==null)return {x:px,z:pz,height};
+}
+}
+return null;
+}
 function syncGrassReefFootprints(){
 if(grassReefSeats===reefSeats.length&&grassReefRocks===reefBedrock.length)return;
+const migrate=reefSeats.slice(grassReefSeats).some(s=>s.growthBirth>=0)||
+reefBedrock.slice(grassReefRocks).some(r=>!r.seeded);
 function block(x,z,r,core=0){
 const footprint={x,z,rr:r*r,core:core*core};
 for(let i=Math.floor((x-r)/GRASS_REEF_BIN);i<=Math.floor((x+r)/GRASS_REEF_BIN);i++){
@@ -12492,10 +12507,30 @@ for(;grassReefRocks<reefBedrock.length;grassReefRocks++){
 const rock=reefBedrock[grassReefRocks];
 block(rock.x,rock.z,rock.radius+GRASS_LEAF_REACH);
 }
-let alive=0;
+let alive=0,uploadNeeded=false;
 for(let i=0;i<grassLeaves;i++){
-const x=grassOff[i*3],z=grassOff[i*3+2],h=grassOff[i*3+1];
-const rootBlocked=h>terrainH(x,z)+.02?plantHardCoralBlocked(x,z):grassReefBlocked(x,z);
+const x=grassOff[i*3],z=grassOff[i*3+2];
+if(migrate&&grassShootRefs[i]!==grassShootRefs[i-1]&&grassReefBlocked(x,z)){
+const plant=typeof getLagoonPlant==='function'?getLagoonPlant(grassTaxa[i]):null;
+const refuge=lagoonPlantRefuge(x,z,(px,pz)=>{
+const bed=terrainH(px,pz),d=-bed;
+return d>=(plant?.depth[0]??.36)&&d<=(plant?.depth[1]??6)&&
+!grassReefBlocked(px,pz)&&!grassReefBlocked(px+.022,pz)&&!grassReefBlocked(px-.022,pz)&&
+!grassReefBlocked(px,pz+.022)&&!grassReefBlocked(px,pz-.022)?bed:null;
+});
+if(refuge){
+for(let j=i;j<grassLeaves&&grassShootRefs[j]===grassShootRefs[i];j++){
+grassOff[j*3]+=refuge.x-x;grassOff[j*3+1]=refuge.height-.026;grassOff[j*3+2]+=refuge.z-z;
+grassRootBed[j]=refuge.height;
+grassData[j*4]=Math.min(grassData[j*4],(-refuge.height-.12)*.88);
+grassData[j*4+2]=timeU.value;
+}
+lagoonPlantRelocations++;
+uploadNeeded=true;
+}
+}
+const rx=grassOff[i*3],rz=grassOff[i*3+2];
+const rootBlocked=grassOff[i*3+1]>terrainH(rx,rz)+.02?plantHardCoralBlocked(rx,rz):grassReefBlocked(rx,rz);
 if(rootBlocked)continue;
 if(i!==alive){
 grassOff.copyWithin(alive*3,i*3,i*3+3);
@@ -12511,9 +12546,10 @@ if(alive!==grassLeaves){
 grassCount-=grassLeaves-alive;
 grassLeaves=alive;
 grassTaxa.length=alive;
-uploadGrass();
+uploadNeeded=true;
 }
-if(typeof pruneLagoonPlants==='function')pruneLagoonPlants();
+if(uploadNeeded)uploadGrass();
+if(typeof pruneLagoonPlants==='function')pruneLagoonPlants(migrate);
 }
 function syncSandGrass({minX,minZ,maxX,maxZ}){
 let changed=false;
@@ -13070,13 +13106,25 @@ planted++;
 if(pool)uploadLagoonPlantPool(pool);else uploadGrass();
 return planted;
 }
-function pruneLagoonPlants(){
+function pruneLagoonPlants(migrate){
 for(const pool of plantPools.values()){
 const roots=pool.roots;
-let alive=0;
+let alive=0,moved=false;
 for(let i=0;i<roots.length;i++){
 const x=pool.offsets[i*3],z=pool.offsets[i*3+2],root=roots[i];
-if(root.substrate==='rock'?plantHardCoralBlocked(x,z):grassReefBlocked(x,z))continue;
+if(root.substrate==='rock'?plantHardCoralBlocked(x,z):grassReefBlocked(x,z)){
+if(!migrate)continue;
+const entry=getLagoonPlant(root.id);
+const refuge=lagoonPlantRefuge(x,z,(px,pz)=>{
+const site=lagoonPlantSite(entry,px,pz);
+return site.ok&&site.substrate===root.substrate?site.height:null;
+});
+if(!refuge)continue;
+pool.offsets.set([refuge.x,refuge.height-.017,refuge.z],3*i);
+pool.data[4*i]=Math.min(pool.data[4*i],(-refuge.height-.12)*.88);
+pool.data[4*i+3]=timeU.value;root.bed=refuge.height;
+lagoonPlantRelocations++;moved=true;
+}
 if(i!==alive){
 roots[alive]=root;
 pool.offsets.copyWithin(alive*3,i*3,i*3+3);
@@ -13088,8 +13136,9 @@ alive++;
 if(alive!==roots.length){
 grassCount-=(roots.length-alive)*pool.cost;
 roots.length=alive;
-uploadLagoonPlantPool(pool);
+moved=true;
 }
+if(moved)uploadLagoonPlantPool(pool);
 }
 }
 function lagoonPlantCounts(){
@@ -14530,6 +14579,80 @@ shader.fragmentShader=shader.fragmentShader
 };
 return material;
 }
+const LAGOON_LOCAL_CORAL_MAX=.44,LAGOON_GLOBAL_CORAL_MAX=.15;
+const LAGOON_REEF_WINDOW=2,LAGOON_REEF_WINDOW_CELLS=25;
+let lagoonWetReefCells,lagoonReefPressure;
+function lagoonReefGridArea(){
+if(lagoonWetReefCells!==undefined)return lagoonWetReefCells;
+lagoonWetReefCells=0;
+for(let i=-29;i<=29;i++)for(let j=-28;j<=33;j++){
+const d=-baseTerrainH(i*REEF_CELL,j*REEF_CELL);
+if(d>.29&&d<=10.2)lagoonWetReefCells++;
+}
+return lagoonWetReefCells;
+}
+function lagoonReefWindows(x,z,visit){
+for(let i=x-LAGOON_REEF_WINDOW;i<=x+LAGOON_REEF_WINDOW;i++)
+for(let j=z-LAGOON_REEF_WINDOW;j<=z+LAGOON_REEF_WINDOW;j++)visit(reefPatchKey(i,j));
+}
+function lagoonReefLoads(locked){
+if(lagoonReefPressure?.locked===locked&&lagoonReefPressure.size===locked.size)return lagoonReefPressure.loads;
+const loads=new Map();
+for(const key of locked.keys()){
+const [x,z]=key.split(',').map(Number);
+lagoonReefWindows(x,z,k=>loads.set(k,(loads.get(k)??0)+1));
+}
+lagoonReefPressure={locked,size:locked.size,loads};
+return loads;
+}
+function lagoonReefRoom(x,z,loads,extra,count){
+const global=count/lagoonReefGridArea(),key=reefPatchKey(x,z);
+const local=((loads.get(key)??0)+(extra.get(key)??0))/LAGOON_REEF_WINDOW_CELLS;
+let fits=(count+1)/lagoonReefGridArea()<=LAGOON_GLOBAL_CORAL_MAX;
+lagoonReefWindows(x,z,k=>{
+if(((loads.get(k)??0)+(extra.get(k)??0)+1)/LAGOON_REEF_WINDOW_CELLS>LAGOON_LOCAL_CORAL_MAX)fits=false;
+});
+const room=(1-smooth(.20,LAGOON_LOCAL_CORAL_MAX,local))*(1-smooth(.095,LAGOON_GLOBAL_CORAL_MAX,global));
+return {local,global,fits,room};
+}
+function lagoonEcologyFlow(x,z){
+const flow=typeof getLagoonMeanFlowAt==='function'?getLagoonMeanFlowAt(x,z):null;
+return flow?.wet?flow:{vx:.08,vz:0};
+}
+function lagoonCoralSuitability(x,z,locked){
+const bed=sandStructuralH(x,z),depth=-bed;
+const slope=Math.hypot(sandStructuralH(x+.45,z)-sandStructuralH(x-.45,z),
+sandStructuralH(x,z+.45)-sandStructuralH(x,z-.45));
+const {vx,vz}=lagoonEcologyFlow(x,z),speed=Math.hypot(vx,vz);
+const light=smooth(.52,1.10,depth)*Math.exp(-.075*depth)*(1-smooth(5.2,8.8,depth));
+if(!light)return 0;
+let reef=Infinity;
+const cell=gridReef({x,z});
+for(let i=-3;i<=3;i++)for(let j=-3;j<=3;j++)
+if(locked.has(reefPatchKey(cell.x+i,cell.z+j)))reef=Math.min(reef,Math.hypot(i,j)*REEF_CELL);
+const edge=1-smooth(.65,3.2,reef);
+const hard=reefBedrock.some(r=>(r.x-x)**2+(r.z-z)**2<r.radius**2)?1:0;
+const texture=fbmJS(x*.16+8,z*.17-11);
+const stableSand=clamp(.65+.36*texture+.28*smooth(.018,.19,slope)+.16*smooth(.025,.16,speed),0,1);
+const anchor=Math.max(hard,.38+.62*edge,stableSand);
+const flowFit=1-.32*Math.abs(2*smooth(.015,.23,speed)-1);
+return light*(1-smooth(.23,1.05,slope))*anchor*flowFit;
+}
+function lagoonLiveCoralCandidate(cell,locked,loads,extra,count){
+const {x,z}=cell;
+const {fits,room}=lagoonReefRoom(x,z,loads,extra,count);
+if(!fits)return null;
+const suitability=lagoonCoralSuitability(x*REEF_CELL,z*REEF_CELL,locked);
+if(suitability<.27||suitability*room<.07)return null;
+return {score:suitability*(.40+.60*room),role:room<.73?'satellite':cell.role};
+}
+function lagoonPlantGapScore(x,z,source){
+const {vx,vz}=lagoonEcologyFlow(x,z);
+const dx=x-source.x,dz=z-source.z;
+const downstream=(dx*vx+dz*vz)/Math.max(.06,Math.hypot(vx,vz)*Math.hypot(dx,dz));
+const hard=reefFoundationHeightAt(x,z)>terrainH(x,z)+.065;
+return (hard?.10:.27)+.14*downstream-.62*Math.hypot(vx,vz)-.14*Math.hypot(dx,dz);
+}
 const REEF_CELL=.96,REEF_BRUSH_CAP=34,REEF_MAX=375;
 const reefPlaced=new Map(), reefBirths=new Map(), reefSeats=[], reefDrawPools=new Map(), reefMaterials=new Map();
 const reefTransform=new THREE.Object3D();
@@ -14704,17 +14827,35 @@ habitats.coral++;habitatPts.coral.push(habitat);
 if(typeof markReefNavigation==='function')markReefNavigation(x,z,size+2);
 reefSeats.push({key,family:tile.family,taxonId:tile.taxonId,role:plan.role,width:size,x,z,h,scaleY,maxRise,mesh,i,growthBirth,habitat,coralHeight:f.height*scaleY});
 }
-function planReefCells(wanted,limit,locked=reefPlaced,serial=reefSerial){
-const pending=[],used=new Set();
+function planReefCells(wanted,limit,locked=reefPlaced,serial=reefSerial,live=false){
+if(locked.size>=REEF_MAX||limit<=0)return null;
+const pending=[],used=new Set(),extra=new Map();
+const loads=live?lagoonReefLoads(locked):null;
+const ranked=live&&wanted[0]?.distance!==undefined;
+if(ranked){
+wanted=wanted.map(a=>({...a,fit:lagoonLiveCoralCandidate(a,locked,loads,extra,locked.size)}))
+.filter(a=>a.fit).sort((a,b)=>(b.fit.score-.16*b.distance)-(a.fit.score-.16*a.distance));
+}
 for(const a of wanted){
 const key=reefPatchKey(a.x,a.z);
 if(used.has(key)||locked.has(key))continue;
-const cell=reefCellDomain(a);
+const fit=live?(a.fit??lagoonLiveCoralCandidate(a,locked,loads,extra,locked.size+pending.length)):null;
+if(live&&!fit)continue;
+const cell=reefCellDomain(fit?{...a,role:fit.role}:a);
 if(!cell)continue;
+if(ranked){
+const seed=(serial+1)*2953+cell.x*293+cell.z*31;
+const crown=a.style==='crown'&&!cell.allowed?
+{...cell,allowed:reefTiles.filter(tile=>tile.family!=='encrusting').map(tile=>tile.id)}:cell;
+const plan=solveReefPatch([crown],locked,seed)??(crown!==cell?solveReefPatch([cell],locked,seed):null);
+if(plan)return {pending:[cell],seed,plan};
+continue;
+}
+if(live)lagoonReefWindows(a.x,a.z,k=>extra.set(k,(extra.get(k)??0)+1));
 used.add(key);pending.push(cell);
 if(pending.length>=Math.min(limit,REEF_MAX-locked.size))break;
 }
-if(!pending.length||locked.size>=REEF_MAX||limit<=0)return null;
+if(!pending.length)return null;
 const seed=(serial+1)*2953+pending[0].x*293+pending[0].z*31;
 const plan=solveReefPatch(pending,locked,seed);
 return {pending,seed,plan};
@@ -14732,7 +14873,7 @@ if(recruit&&typeof maybeSpawnFish==='function')maybeSpawnFish();
 return pending.length;
 }
 function placeReefCells(wanted,limit=REEF_BRUSH_CAP,birth=-80,recruit=true){
-return commitReefCells(planReefCells(wanted,limit),birth,recruit);
+return commitReefCells(planReefCells(wanted,limit,reefPlaced,reefSerial,birth>=0),birth,recruit);
 }
 function addCoral(x,z){
 return placeReefCells([gridReef({x,z})],1,reefBirthTime());
@@ -15242,7 +15383,7 @@ const lagoonBuiltPatches=[];
 const LAGOON_ROOT_SPACING=1.18;
 let lagoonGrowthIndex;
 function lagoonGrowthNeighbors(){
-const version=[grassCount,grassLeaves,grassShootId,reefBedrock.length,reefSeats.length,lagoonBuiltPatches.length].join('/');
+const version=[grassRootVersion,reefBedrock.length,reefSeats.length,lagoonBuiltPatches.length].join('/');
 if(lagoonGrowthIndex?.version===version)return lagoonGrowthIndex.nearby;
 const bins=new Map(),size=3.2;
 function put(kind,p){
@@ -15252,9 +15393,10 @@ if(bin)bin.push(p);else bins.set(key,[p]);
 for(const r of reefBedrock)put('stone',r);
 for(const s of reefSeats)put('seat',s);
 for(const p of lagoonBuiltPatches)put('built',p);
-for(let i=0;i<grassLeaves;i++)put('shoot',{x:grassOff[3*i],z:grassOff[3*i+2],id:grassShootRefs[i],bed:grassRootBed[i]});
+for(let i=0;i<grassLeaves;i++)if(grassShootRefs[i]!==grassShootRefs[i-1])
+put('shoot',{x:grassOff[3*i],z:grassOff[3*i+2]});
 for(const p of plantPools.values())for(let i=0;i<p.roots.length;i++)
-put('shoot',{x:p.offsets[3*i],z:p.offsets[3*i+2],id:p.roots[i],bed:p.roots[i].bed});
+put('shoot',{x:p.offsets[3*i],z:p.offsets[3*i+2]});
 function nearby(kind,x,z,r){
 const out=[];
 for(let i=Math.floor((x-r)/size);i<=Math.floor((x+r)/size);i++)
@@ -15291,6 +15433,18 @@ const start={nearby:lagoonGrowthNeighbors(),surface:reefSurfaceSampler??terrainH
 serial:reefSerial,rocks:reefBedrock.length,used:grassCount,time:timeU.value};
 return {points:[],cost:0,maxPoints:3,maxCost:COST.habitat,start};
 }
+function lagoonGrowthPlantSites(x,z,source){
+const sites=[{x,z}];
+if(!source)return sites;
+const turn=hash2(x*7,z*11)*2*Math.PI;
+for(const distance of [1.32,1.76,2.18]){
+for(let i=0;i<6;i++){
+const angle=turn+i*Math.PI/3;
+sites.push({x:source.x+Math.cos(angle)*distance,z:source.z+Math.sin(angle)*distance});
+}
+}
+return sites.map(p=>({...p,score:lagoonPlantGapScore(p.x,p.z,source)})).sort((a,b)=>b.score-a.score);
+}
 function probeLagoonGrowth(x,z,stroke){
 const n=stroke?.points.length??0,nearby=lagoonGrowthNeighbors();
 let layout=null;
@@ -15299,48 +15453,48 @@ if(stroke&&n>=stroke.maxPoints)return refuse('complete','这一枝已长成');
 if(!Number.isFinite(x)||!Number.isFinite(z)||Math.abs(x)>28||z>32)return refuse('bounds','请选择泻湖中的海床');
 if(!n&&coins<COST.habitat)return refuse('coins','贝币不足');
 const depth=-terrainH(x,z);
-if(depth<=.29||depth>10.2)return refuse('depth','这里的水深不适合营造');
+if(depth<=.29||depth>10.2)return refuse('depth',depth<=.29?'这里水太浅，试试往水里画':'这里水太深，试试靠岸一点');
 const own=stroke?.points.some(p=>Math.hypot(x-p.x,z-p.z)<LAGOON_ROOT_SPACING);
 const old=own?stroke.start:null,surface=old?.surface??reefFoundationHeightAt,density=old?.nearby??nearby;
 const ground=lagoonCommunityGround(x,z,density,surface);layout=ground.layout;
 if(density.occupied(x,z,true))return refuse('substrate','请沿着活珊瑚的边缘生长');
-if(nearby('built',x,z,LAGOON_ROOT_SPACING).some(p=>!stroke?.points.includes(p))||
-density('seat',x,z,1.45).length+density('stone',x,z,1.45).length>=5||
-new Set(density('shoot',x,z,.85).map(p=>p.id)).size>=14)return refuse('dense','这里的群落已足够密集');
-if(own){
-if(lagoonPlantGroundAt(x,z,surface,density.occupied,old.time).blocked)return refuse('substrate','这里没有适合新群落的空地');
-}
+if(own&&lagoonPlantGroundAt(x,z,surface,density.occupied,old.time).blocked)
+return refuse('substrate','这里没有适合新群落的空地');
 if(n&&Math.hypot(x-stroke.points.at(-1).x,z-stroke.points.at(-1).z)>3.8)return refuse('disconnected','请沿着枝梢延伸');
 const follow=n&&!own,locked=old?.locked??reefPlaced;
+const built=nearby('built',x,z,LAGOON_ROOT_SPACING).some(p=>!stroke?.points.includes(p));
 const {nx,nz}=ground,pos=(along,out)=>({x:x-nz*along+nx*out,z:z+nx*along+nz*out});
-let stone=null,coral=null;
-if(!follow&&layout==='rocky-ridge'){
+let stone=null;
+if(!follow&&!built&&layout==='rocky-ridge'){
 const r=pos(-.87,0),stones=density('stone',r.x,r.z,.93);
 if(!stones.length&&!density('seat',r.x,r.z,.78).length&&lagoonRockFits(r.x,r.z,stones,old?.rocks))stone=r;
 }
-const sites=follow||layout==='soft-bottom'?[{x,z}]:[pos(0,1.25),pos(-.85,.86),pos(.25,-1.16),pos(1.55,.76)];
-const hard=p=>Number(surface(p.x,p.z)>terrainH(p.x,p.z)+.065);
-if(!follow&&layout==='reef-edge')sites.sort((a,b)=>hard(b)-hard(a));
-let plant=false,full=false;
-for(const p of sites){
+const center=gridReef({x,z}),wanted=[];
+for(const [dx,dz] of [[0,0],[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]]){
+const ix=center.x+dx,iz=center.z+dz,key=reefPatchKey(ix,iz),px=ix*REEF_CELL,pz=iz*REEF_CELL;
+const distance=Math.hypot(x-px,z-pz);
+if(distance>1.55||locked.has(key)||density.occupied(px,pz,true))continue;
+wanted.push({x:ix,z:iz,distance,style:layout==='rocky-ridge'?'crown':'apron',role:follow?'satellite':null});
+}
+const batch=planReefCells(wanted,1,locked,old?.serial,true);
+const coral=batch?.plan?batch:null;
+const source=stone??density('seat',x,z,2.5)[0]??density('stone',x,z,2.5)[0];
+const sites=lagoonGrowthPlantSites(x,z,source);
+let plant=false,full=false,dense=built;
+if(!built)for(const p of sites){
+if(density('shoot',p.x,p.z,.85).length>=14){dense=true;continue;}
 const soil=lagoonPlantGroundAt(p.x,p.z,surface,old?.nearby.occupied,old?.time);
-const {entries,reason}=lagoonPlantCandidates(soil,Math.max(grassCount,old?.used??0));
+const {entries,reason}=lagoonPlantCandidates(soil,grassCount);
 if(entries.length){plant=true;break;}
 if(reason==='capacity')full=true;
 }
-if(layout!=='soft-bottom'&&(!follow||!plant)){
-if(reefPlaced.size>=REEF_MAX)full=true;
-const styles=layout==='rocky-ridge'?['crown','apron']:['apron','crown'];
-const positions=follow?[{x,z}]:[pos(.82,.12),pos(-.28,.80)];
-for(let i=0;i<positions.length;i++){
-const cell={...gridReef(positions[i]),style:styles[i],role:follow?'satellite':null};
-const batch=planReefCells([cell],1,locked,old?.serial);
-if(batch?.plan){coral=batch;break;}
+if(!stone&&!coral&&!plant){
+if(full)return refuse('capacity','此处群落容量已满');
+if(dense)return refuse('dense','这里已经很密集，试试往外画');
+return refuse('substrate','这里没有适合新群落的空地');
 }
-}
-if(!stone&&!coral&&!plant)return full?refuse('capacity','此处群落容量已满'):refuse('substrate','这里没有适合新群落的空地');
 if(own)return refuse('spacing','沿着这一枝继续',true);
-return {ok:true,habitable:true,code:'ok',reason:'ok',layout,stone,coral,sites,plant};
+return {ok:true,habitable:true,code:'ok',reason:'ok',layout,stone,coral,source,plant};
 }
 function settleLagoonGrowth(stroke,x,z){
 const plan=probeLagoonGrowth(x,z,stroke);
@@ -15355,13 +15509,16 @@ if(plan.coral&&commitReefCells(plan.coral,reefBirthTime(),false)){
 const a=reefSeats.at(-1);result.corals=1;
 result.members.push({kind:'coral',id:a.taxonId,x:a.x,z:a.z,count:1});
 }
-for(const site of plan.sites){
+syncGrassReefFootprints();
+const source=result.members.find(m=>m.kind==='coral')??result.members[0]??plan.source;
+for(const site of (plan.plant||result.corals||result.rocks)?lagoonGrowthPlantSites(x,z,source):[]){
 if(result.members.some(m=>Math.hypot(site.x-m.x,site.z-m.z)<1))continue;
+if(lagoonGrowthNeighbors()('shoot',site.x,site.z,.85).length>=14)continue;
 const plant=plantLagoonCommunity(site.x,site.z,n?4-n:Infinity);
 if(!plant.count)continue;
 const kind=plant.category==='macroalgae'?'macroalgae':'grass';
 habitats[kind]++;habitatPts[kind].push(new V3(site.x,plant.height+.22,site.z));
-result.plants=plant.count;result.members.push({kind:'plant',id:plant.id,...site,count:plant.count});break;
+result.plants=plant.count;result.members.push({kind:'plant',id:plant.id,x:site.x,z:site.z,count:plant.count});break;
 }
 result.count=result.plants+result.rocks+result.corals;
 if(!result.count)return {...result,ok:false,habitable:false,code:'substrate',reason:'这里没有适合新群落的空地'};
@@ -15370,6 +15527,14 @@ result.cost=n?0:stroke.maxCost;stroke.cost+=result.cost;coins-=result.cost;
 if(!n&&!result.rocks)maybeSpawnFish();
 addDrop(x,z,n?.23:.48,n?.14:.23);dropletSound(true);updateHUD();
 return result;
+}
+function showLagoonGrowthResult(result){
+if(!result.ok){wildlifeNotice(result.reason);return;}
+if(!result.corals&&result.plants){
+const plants=result.members.find(m=>m.kind==='plant');
+const label=getLagoonPlant(plants.id).category==='seagrass'?'海草':'海藻';
+wildlifeNotice('这片海床适合长'+label+'，可以到礁边继续种珊瑚');
+}
 }
 function placeLagoonCommunity(x,z){
 return settleLagoonGrowth(beginLagoonGrowthStroke(),x,z);
@@ -19037,11 +19202,12 @@ const GROWTH_SAMPLE_METRES=.19,GROWTH_RECONNECT_METRES=1.26;
 function beginHabitatGesture(e){
 const hit=pickReefBed(e);
 habitatGesture={stroke:beginLagoonGrowthStroke(),x:e.clientX,y:e.clientY,previous:hit,
-first:null,anchor:null,rejected:false,moved:false,started:false,budOnly:false};
+first:null,anchor:null,result:null,initialRefusal:null,rejected:false,moved:false,started:false,budOnly:false};
 if(!hit)return;
 const probe=probeLagoonGrowth(hit.x,hit.z,habitatGesture.stroke);
 const g=habitatGesture;
 if(probe.habitable){attachGrowthRoot(g,hit,probe);g.first=hit;return;}
+g.initialRefusal=probe;
 for(const radius of [.28,.58]){
 for(let i=0;i<8;i++){
 const a=i*Math.PI/4,x=hit.x+radius*Math.cos(a),z=hit.z+radius*Math.sin(a);
@@ -19068,16 +19234,20 @@ const canGrow=probe.habitable&&reconnected;
 if(canGrow){
 if(!g.started||g.budOnly)attachGrowthRoot(g,point,probe);
 g.anchor=point;
-if(probe.ok)settleLagoonGrowth(g.stroke,point.x,point.z);
+if(probe.ok)settleHabitatPoint(g,point);
 }
 if(g.started)feedLagoonGrowthRunner(point.x,point.z,canGrow,probe.layout==='soft-bottom'?'sand':'rock');
 g.rejected=!canGrow;
+}
+function settleHabitatPoint(g,point){
+const result=settleLagoonGrowth(g.stroke,point.x,point.z);
+if(!g.result||result?.corals||!g.result.ok)g.result=result;
 }
 function moveHabitatGesture(e){
 const g=habitatGesture;if(!g)return;
 if(!g.moved&&Math.hypot(e.clientX-g.x,e.clientY-g.y)<5)return;
 g.moved=true;
-if(g.first){settleLagoonGrowth(g.stroke,g.first.x,g.first.z);g.first=null;}
+if(g.first){settleHabitatPoint(g,g.first);g.first=null;}
 const hit=pickReefBed(e);
 if(!hit){
 if(g.started&&g.previous){
@@ -19102,8 +19272,10 @@ function finishHabitatGesture(e,commitTap){
 const g=habitatGesture;if(!g)return;
 if(commitTap&&e){
 if(g.moved||Math.hypot(e.clientX-g.x,e.clientY-g.y)>=5)moveHabitatGesture(e);
-else if(g.first)settleLagoonGrowth(g.stroke,g.first.x,g.first.z);
+else if(g.first)settleHabitatPoint(g,g.first);
 }
+const result=g.result??g.initialRefusal;
+if(commitTap&&result)showLagoonGrowthResult(result);
 if(g.started)endLagoonGrowthRunner(!commitTap);
 habitatGesture=null;
 }
