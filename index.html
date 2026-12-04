@@ -350,6 +350,10 @@ body.quiet #settings-open{top:calc(env(safe-area-inset-top,0px) + 12px);left:106
       <span>水下光柱 <small id="sun-shafts-help">开启后可能降低帧率。</small></span>
       <input type="checkbox" role="switch" aria-label="水下光柱" aria-describedby="sun-shafts-help" data-option="sunShafts">
     </label>
+    <label class="input-toggle">
+      <span>天气变化 <small>关闭后保持晴天少云。</small></span>
+      <input type="checkbox" role="switch" aria-label="天气变化" data-option="weatherChanges">
+    </label>
     <p id="input-gamepad" hidden></p>
     <section aria-labelledby="music-title">
       <h3 id="music-title">声音</h3>
@@ -6309,28 +6313,30 @@ return smoothstep( 3.0, 17.0, oceanRange( p ) );
 return { oceanRange, openWaterEdge };
 }
 function lagoonOceanNodes(bindings, shared){
-const { Fn, If, Loop, add, cameraPosition, clamp, cos, dot, exp, float, length, max, min, mix, mul, normalGeometry, normalize, pow, reflect, sin, smoothstep, sqrt, sub, vec2, vec3 } = THREE.TSL;
-const { oceanRange } = shared;
+const { Fn, If, Loop, add, cameraPosition, clamp, cos, dot, float, length, max, min, mix, mul, normalGeometry, normalize, pow, reflect, sin, smoothstep, sqrt, sub, vec2, vec3 } = THREE.TSL;
+const { oceanRange,weatherAerialHaze,weatherSkyGradient,lagoonCloudSky,weatherRainCurtain } = shared;
 const normal = normalGeometry;
 const uOceanPixelAngle = bindings.uniform('uOceanPixelAngle', 'float');
+const weather = bindings.uniform('uWeatherSky','vec2');
 const lagoonHorizonLight = Fn( ( [ ray, top, horizon, sun, sunColor, night ] ) => {
 const air = vec3( mix( horizon, top, pow( clamp( max( ray.y, 0.0 ).mul( 1.6 ).add( .25 ), 0.0, 1.0 ), .8 ) ) ).toVar();
-const sunD = float( max( dot( ray, sun ), 0.0 ) );
-return air.add( sunColor.mul( mul( .35, pow( sunD, 90.0 ) ).add( mul( .10, pow( sunD, 7.0 ) ) ) ).mul( sub( 1.0, mul( .85, night ) ) ) );
+const sunD=max(dot(ray,sun),0).toVar();
+const halo=pow(sunD,900).mul(1.6).add(pow(sunD,90).mul(.35)).add(pow(sunD,7).mul(.10));
+air.assign(weatherSkyGradient(air,ray.y).add(sunColor.mul(halo).mul(night.mul(.85).oneMinus())));
+return mix(air,vec3(.25,.36,.48).mul(mix(1,.11,night)),weather.y.mul(.76));
 }, { ray: 'vec3', top: 'vec3', horizon: 'vec3', sun: 'vec3', sunColor: 'vec3', night: 'float', return: 'vec3' } );
 const openOcean = Fn( ( [ ray, top, horizon, sun, sunColor, t, night ] ) => {
 const grazing = float( max( .0001, ray.y.negate() ) );
-const distanceToSea = float( min( 2500.0, cameraPosition.y.div( grazing ) ) );
+const distanceToSea=cameraPosition.y.div(grazing).toVar();
 const p = vec2( cameraPosition.xz.add( distanceToSea.mul( ray.xz ) ) );
 const air = vec3( lagoonHorizonLight( ray, top, horizon, sun, sunColor, night ) ).toVar();
-const haze = float( sub( 1.0, exp( max( 0.0, distanceToSea.sub( 45.0 ) ).negate().mul( .006 ) ) ) ).toVar();
-haze.assign( max( haze, max( smoothstep( 480.0, 1200.0, distanceToSea ), sub( 1.0, smoothstep( .002, .082, grazing ) ) ) ) );
+const haze=weatherAerialHaze(distanceToSea).toVar();
 If( haze.greaterThanEqual( 1.0 ), () => {
 lagoonReturn( air );
 } );
 const q = vec2( p.add( mul( 2.4, sin( dot( p, vec2( .053, .039 ) ).sub( mul( .12, t ) ) ) ).mul( vec2( .59, - .81 ) ) ) );
 const slope = vec2( vec2( 0. ) ).toVar();
-Loop( 5, ( { i } ) => {
+If(distanceToSea.lessThan(480),()=>Loop( 5, ( { i } ) => {
 const j = float( float( i ) );
 const k = vec2( add( .10, mul( .077, j ) ).mul( vec2( cos( j.mul( 2.39996 ).add( .3 ) ), sin( j.mul( 2.39996 ).add( .3 ) ) ) ) );
 const phase = float( dot( k, q ).sub( sqrt( mul( 9.81, length( k ) ) ).mul( t ) ).add( j.mul( 1.43 ) ) ).toVar();
@@ -6338,8 +6344,8 @@ phase.addAssign( mul( .82, sin( dot( k.yx.mul( vec2( - .26, .19 ) ), p ).sub( t.
 const footprint = float( mul( 1.25, length( k ) ).mul( distanceToSea ).mul( uOceanPixelAngle ).div( grazing ) );
 const group = float( add( .69, mul( .31, cos( dot( vec2( k.y, k.x.negate() ), p ).mul( .31 ).add( j ) ) ) ) );
 slope.subAssign( mul( .15, group ).mul( k ).mul( sin( phase ) ).mul( sub( 1.0, smoothstep( .35, 1.8, footprint ) ) ) );
-} );
-slope.mulAssign( smoothstep( .012, .065, grazing ) );
+} ));
+slope.mulAssign(smoothstep(.010,.060,grazing).mul(smoothstep(80,290,distanceToSea).oneMinus()));
 const normal = vec3( normalize( vec3( slope.x.negate(), 1.0, slope.y.negate() ) ) );
 const cosI = float( clamp( dot( ray.negate(), normal ), 0.0, 1.0 ) );
 const cosT = float( sqrt( sub( 1.0, sub( 1.0, cosI.mul( cosI ) ).div( 1.333 * 1.333 ) ) ) );
@@ -6347,7 +6353,15 @@ const rs = float( cosI.sub( mul( 1.333, cosT ) ).div( cosI.add( mul( 1.333, cosT
 const rp = float( mul( 1.333, cosI ).sub( cosT ).div( mul( 1.333, cosI ).add( cosT ) ) );
 const fresnel = float( mul( .5, rs.mul( rs ).add( rp.mul( rp ) ) ) );
 const reflected = vec3( reflect( ray, normal ) );
-const sky = vec3( mix( horizon, top, pow( max( reflected.y, 0.0 ), .8 ) ) );
+const sky = vec3( mix( horizon, top, pow( max( reflected.y, 0.0 ), .8 ) ) ).toVar();
+const resolved=smoothstep(.027,.080,fresnel.mul(haze.oneMinus())).toVar();
+If(resolved.greaterThan(0),()=>{
+const surface=vec3(p.x,0,p.y);
+sky.assign(weatherSkyGradient(sky,reflected.y));
+const cloud=lagoonCloudSky(surface,reflected,sky,sun,sunColor,night);
+sky.assign(mix(sky,weatherRainCurtain(surface,reflected,cloud,night),resolved));
+});
+sky.assign(mix(air,sky,smoothstep(0,.012,max(reflected.y,0))));
 const offshore = float( smoothstep( - 1.0, 27.0, oceanRange( p ) ) );
 const day = vec3( mix( vec3( .006, .145, .255 ), vec3( .009, .117, .209 ), offshore ) );
 const deep = vec3( mix( day, vec3( .004, .012, .030 ), night ) );
@@ -6356,8 +6370,8 @@ return mix( mix( deep, sky, fresnel ), air, haze );
 return { lagoonHorizonLight, openOcean };
 }
 function lagoonGroundNodes(bindings, shared){
-const { Fn, If, abs, add, cameraPosition, exp, float, max, min, mix, mul, smoothstep, sub, vec2, vec3 } = THREE.TSL;
-const { mainlandShelf, lagoonHorizonLight, openOcean } = shared;
+const { Fn, If, abs, add, cameraPosition, float, max, min, mix, mul, smoothstep, sub, vec2, vec3 } = THREE.TSL;
+const { mainlandShelf, lagoonHorizonLight, openOcean, weatherAerialHaze } = shared;
 const uDrySand = bindings.uniform('uDrySand', 'vec3');
 const uBright = bindings.uniform('uBright', 'vec3');
 const sandPlainDistance = Fn( ( [ eyeY, rayY ] ) => {
@@ -6385,8 +6399,7 @@ If( land.lessThanEqual( 0.0 ), () => {
 lagoonReturn( ground );
 } );
 const sand = vec3( uDrySand.mul( uBright ).mul( add( .43, mul( .57, max( sun.y, 0.0 ) ) ) ) );
-const haze = float( max( sub( 1.0, exp( distanceToSand.negate().mul( .0041 ) ) ), smoothstep( 500.0, 1200.0, distanceToSand ) ) ).toVar();
-haze.assign( max( haze, sub( 1.0, smoothstep( .002, .026, abs( ray.y ) ) ) ) );
+const haze=max(weatherAerialHaze(distanceToSand),smoothstep(.002,.026,abs(ray.y)).oneMinus());
 const air = vec3( lagoonHorizonLight( ray, top, horizon, sun, sunColor, night ) );
 return mix( ground, mix( sand, air, haze ), land );
 }, { ray: 'vec3', sky: 'vec3', top: 'vec3', horizon: 'vec3', sun: 'vec3', sunColor: 'vec3', t: 'float', night: 'float', return: 'vec3' } );
@@ -6489,23 +6502,6 @@ const wet = float( max( sub( 1.0, smoothstep( - 0.085, 0.015, point.y ) ), under
 return mix( light, waterlit, wet );
 }, { light: 'vec3', point: 'vec3', eye: 'vec3', sunDir: 'vec3', night: 'float', return: 'vec3' } );
 return { lagoonIOR, lagoonWaterFresnel, lagoonAbsorption, lagoonTransmittance, lagoonWaterCos, lagoonViewPath, lagoonColor };
-}
-function lagoonCloudNodes(bindings, shared){
-const { Fn, If, float, max, mul, refract, smoothstep, sub, vec2, vec3 } = THREE.TSL;
-const uCloudMap = bindings.uniform('uCloudMap', 'texture');
-const uCloudStrength = bindings.uniform('uCloudStrength', 'float');
-const lagoonCloudLight = Fn( ( [ point, sun, t, night ] ) => {
-const daylight = float( sub( 1.0, night ).mul( smoothstep( .02, .29, sun.y ) ).mul( uCloudStrength ) );
-If( daylight.lessThanEqual( .001 ), () => {
-lagoonReturn( 1. );
-} );
-const down = vec3( refract( sun.negate(), vec3( 0., 1., 0. ), 1. / 1.333 ) );
-const atSurface = vec2( point.xz.add( down.xz.mul( max( point.y.negate(), 0. ).div( down.y ) ) ) );
-const projected = vec2( atSurface.add( sub( 32.0, max( point.y, 0. ) ).mul( sun.xz ).div( max( .06, sun.y ) ) ) );
-const uv = vec2( projected.sub( vec2( .32, - .17 ).mul( t ) ).div( 82.0 ).add( vec2( .34, .61 ) ) );
-return sub( 1.0, mul( .40, daylight ).mul( uCloudMap.sample( uv ).r ) );
-}, { point: 'vec3', sun: 'vec3', t: 'float', night: 'float', return: 'float' } );
-return { lagoonCloudLight };
 }
 function lagoonGlowNodes(bindings, shared){
 const { Fn, If, Loop, abs, add, distance, dot, float, mul, sin, smoothstep, sub, vec2, vec4 } = THREE.TSL;
@@ -6981,6 +6977,60 @@ const sandColorAt=(base,xz,footprint,pixel,height,rippleTint,trace)=>
 sandPigment(base.mul(sandDetailAt(xz,footprint)),pixel,height,rippleTint,trace);
 return { sandDetail, sandRippleVariation, sandRippleCycles, sandRipplePhase, sandRippleMix, sandRippleVisibility, sandNormal, sandGrainProfile, sandHash, sandGrainSize, sandGrainSpread, sandGrainVisibility, sandGrainCell, sandGrainAverage, sandDetailAt, sandGlintGate, sandFacetResponse, sandGlints, sandColorAt, sandPigment };
 }
+function lagoonCloudNodes(bindings){
+const {Fn,If,clamp,dot,float,max,min,mix,pow,refract,smoothstep,vec2,vec3,vec4}=THREE.TSL;
+const map=bindings.uniform('uCloudMap','texture'),strength=bindings.uniform('uCloudStrength','float');
+const layer=bindings.uniform('uCloudLayer','vec4'),drift=bindings.uniform('uCloudDrift','vec2');
+const storm=bindings.uniform('uCloudStorm','vec3'),weather=bindings.uniform('uWeatherSky','vec2');
+const visibility=bindings.uniform('uWeatherVisibility','vec2');
+const rain=bindings.uniform('uWeatherRainLocal','float');
+const weatherStormCore=Fn(([xz])=>{
+const q=xz.sub(storm.xy).div(vec2(...weatherStormRadii)).toVar();
+return smoothstep(.04,1,dot(q,q)).oneMinus();
+},{xz:'vec2',return:'float'});
+const column=Fn(([xz,mip])=>{
+const field=map.sample(xz.sub(drift).div(weatherTileMetres).add(vec2(.342,.613))).level(mip).rgb.toVar();
+const hill=mix(field.r,field.g,layer.w).sub(layer.z);
+const tower=storm.z.mul(weatherStormCore(xz)).mul(field.b.mul(.40).add(.53));
+return min(1,smoothstep(-.045,.50,hill).mul(mix(1.20,.77,layer.w)).add(tower));
+},{xz:'vec2',mip:'float',return:'float'});
+const lagoonCloudLight=Fn(([point,sun,t,night])=>{
+const daylight=night.oneMinus().mul(smoothstep(.025,.21,sun.y)).mul(strength).toVar();
+If(daylight.lessThanEqual(.001),()=>lagoonReturn(1.));
+const waterRay=refract(sun.negate(),vec3(0,1,0),1/1.333).toVar();
+const atSurface=point.xz.add(waterRay.xz.mul(max(point.y.negate(),0).div(waterRay.y)));
+const height=layer.x.add(layer.y.mul(.16));
+const projected=atSurface.add(sun.xz.mul(height.sub(max(point.y,0)).div(max(.018,sun.y))));
+return daylight.mul(.79).mul(smoothstep(.09,.54,column(projected,.55))).oneMinus().mul(rain.mul(.38).oneMinus());
+},{point:'vec3',sun:'vec3',t:'float',night:'float',return:'float'});
+const weatherAerialHaze=Fn(([distanceToSurface])=>smoothstep(visibility.x,visibility.y,distanceToSurface),
+{distanceToSurface:'float',return:'float'});
+const weatherSkyGradient=Fn(([air,up])=>{
+const blue=mix(vec3(.16,.42,.73),vec3(.006,.060,.30),pow(clamp(up.mul(2.8),0,1),.75));
+return mix(air,blue,weather.x);
+},{air:'vec3',up:'float',return:'vec3'});
+const lagoonCloudSky=Fn(([eye,ray,air,sun,sunColor,night])=>{
+const sky=mix(air,vec3(.25,.36,.48).mul(mix(1,.11,night)),weather.y.mul(.76)).toVar();
+If(ray.y.lessThanEqual(.012).or(eye.y.greaterThanEqual(layer.x)),()=>lagoonReturn(sky));
+const slope=ray.xz.div(max(.018,ray.y)).toVar();
+const rim=max(dot(sun,ray),0);
+const light=mix(mix(sunColor,vec3(1,.98,.94),.22).mul(pow(rim,6).mul(.32).add(1.12)),
+vec3(.13,.19,.30),night).toVar();
+const shadow=mix(vec3(.34,.44,.56),vec3(.36,.38,.43),layer.w).toVar();
+shadow.assign(mix(shadow,shadow.mul(vec3(1.13,.77,.58)),smoothstep(.08,.50,sun.y).oneMinus()));
+shadow.assign(mix(shadow,vec3(.024,.042,.081),night));
+const mip=mix(2.4,.15,smoothstep(.018,.19,ray.y)).toVar();
+const thickness=layer.y.mul(mix(.23,1,smoothstep(.04,.40,ray.y)));
+const foot=eye.xz.add(slope.mul(layer.x.sub(eye.y).add(layer.y.mul(.16)))).toVar();
+const lower=column(foot,mip).toVar();
+const upper=column(foot.add(slope.mul(thickness.mul(.32))),mip).toVar();
+const body=max(lower,upper.mul(.94));
+const opacity=smoothstep(.04,.37,body).mul(smoothstep(.012,.065,ray.y));
+const relief=clamp(upper.mul(.54).add(.24).add(upper.sub(lower).mul(.55)).add(dot(ray,sun).mul(.15)),0,1);
+return mix(sky,mix(shadow,light,relief),opacity);
+},{eye:'vec3',ray:'vec3',air:'vec3',sun:'vec3',sunColor:'vec3',night:'float',return:'vec3'});
+return {lagoonCloudLight,weatherAerialHaze,weatherSkyGradient,lagoonCloudSky,weatherStormCore};
+}
 function lagoonSunBoundsNodes(bindings, shared){
 const { Fn, If, clamp, float, max, min, mix, mul, smoothstep, sub, uv, vec2, vec3 } = THREE.TSL;
 const sunSourceBounds = bindings.uniform('sunSourceBounds', 'vec3');
@@ -7195,6 +7245,50 @@ return mix( tint, tint.mul( 1.25 ).add( vec3( .034, .031, .018 ) ), ring.mul( sm
 }, { tint: 'vec3', bandUV: 'vec2', return: 'vec3' } );
 return { lagoonPlantBands };
 }
+function lagoonRainNodes(bindings){
+const {Fn,If,abs,dot,exp,floor,fract,length,max,min,mix,select,sin,smoothstep,sqrt,vec2,vec3}=THREE.TSL;
+const storm=bindings.uniform('uCloudStorm','vec3');
+const layer=bindings.uniform('uCloudLayer','vec4');
+const local=bindings.uniform('uWeatherRainLocal','float');
+const rain=bindings.uniform('uWeatherRain','float');
+const weatherRainSpan=Fn(([eye,ray])=>{
+If(rain.lessThan(.002).or(eye.y.lessThan(-.01)),()=>lagoonReturn(0.));
+const radii=vec2(...weatherStormRadii);
+const q=eye.xz.sub(storm.xy).div(radii).toVar(),d=ray.xz.div(radii).toVar();
+const a=max(1e-8,dot(d,d)).toVar();
+const mid=dot(q,d).negate().div(a).toVar();
+const hole=dot(q,q).oneMinus().add(a.mul(mid.mul(mid))).toVar();
+If(hole.lessThanEqual(0),()=>lagoonReturn(0.));
+const halfSpan=sqrt(hole.div(a)).toVar();
+const dy=select(ray.y.greaterThanEqual(0),max(.0001,ray.y),min(-.0001,ray.y));
+const hs=vec2(.01,layer.x).sub(eye.y).div(dy).toVar();
+const entry=max(0,max(mid.sub(halfSpan),min(hs.x,hs.y))).toVar();
+const exit=min(mid.add(halfSpan),max(hs.x,hs.y)).toVar();
+const span=max(0,exit.sub(entry));
+const p=q.add(d.mul(entry.add(exit).mul(.5))).toVar();
+const strips=sin(p.x.mul(63).add(p.y.mul(50)).add(sin(p.y.mul(13)).mul(2))).mul(.18).add(.82);
+const optical=span.mul(.022).mul(rain).mul(strips).mul(dot(p,p).mul(.40).oneMinus());
+return exp(optical.negate()).oneMinus().mul(.88);
+},{eye:'vec3',ray:'vec3',return:'float'});
+const weatherRainCurtain=Fn(([eye,ray,color,night])=>
+mix(color,vec3(.31,.38,.45).mul(mix(1,.12,night)),weatherRainSpan(eye,ray)),
+{eye:'vec3',ray:'vec3',color:'vec3',night:'float',return:'vec3'});
+const weatherRainSlope=Fn(([p,time,footprint])=>{
+If(local.lessThan(.008).or(footprint.greaterThanEqual(.20)),()=>lagoonReturn(vec2(0)));
+const grid=p.mul(2.7).toVar();
+const h=fract(dot(floor(grid),vec2(.75487766,.56984029))).toVar();
+const centre=vec2(h,fract(h.mul(21.73))).mul(.42).add(.29);
+const radial=fract(grid).sub(centre).toVar();
+const distanceToDrop=length(radial).toVar();
+const age=fract(time.mul(h.mul(.47).add(1.55)).add(h.mul(7.9))).toVar();
+const ring=distanceToDrop.sub(age.mul(.25)).div(.061).toVar();
+const envelope=smoothstep(.15,1,abs(ring)).oneMinus();
+const slope=ring.mul(ring).mul(3).oneMinus().mul(envelope).mul(age.oneMinus().pow(2))
+.mul(.095).mul(local).mul(smoothstep(.055,.20,footprint).oneMinus());
+return radial.mul(slope.div(max(.04,distanceToDrop)));
+},{p:'vec2',time:'float',footprint:'float',return:'vec2'});
+return {weatherRainCurtain,weatherRainSlope};
+}
 function lagoonAtlasFragmentNodes(bindings, shared){
 const { Discard, Fn, If, abs, any, dFdx, dFdy, float, greaterThan, lessThan, vec2, vec4 } = THREE.TSL;
 const { sunFluxScale, sunWideScale } = shared;
@@ -7253,7 +7347,7 @@ return shade();
 }
 function lagoonDayFragmentNodes(bindings, shared){
 const { Discard, Fn, If, add, cameraPosition, cameraProjectionMatrix, cameraViewMatrix, clamp, div, dot, float, fwidth, length, max, min, mix, mul, normalize, pow, reflect, refract, screenCoordinate, screenSize, select, smoothstep, sub, vec2, vec3, vec4 } = THREE.TSL;
-const { lagoonTone, lagoonBreeze, openWaterEdge, lagoonCloudLight, lagoonInterfaceSpectrumPair, lagoonInterfaceRipple, inSandGrid, sandHeightAt, encodeLagoonColor } = shared;
+const { lagoonTone, lagoonBreeze, openWaterEdge, lagoonCloudLight, lagoonInterfaceSpectrumPair, lagoonInterfaceRipple, inSandGrid, sandHeightAt, encodeLagoonColor, weatherSkyGradient, lagoonCloudSky, weatherRainSlope, weatherRainCurtain } = shared;
 const viewMatrix = cameraViewMatrix;
 const projectionMatrix = cameraProjectionMatrix;
 const glFragCoord = vec2(screenCoordinate.x, screenSize.y.sub(screenCoordinate.y));
@@ -7280,7 +7374,7 @@ const uv = vec2( glFragCoord.xy.div( uSize ) );
 const pixel = float( length( fwidth( vWorld.xz ) ) );
 const wet = float( smoothstep( .035, .62, depth ) );
 const windWeight = float( lagoonBreeze( vWorld.xz.mul( .54 ), uTime.mul( .63 ) ) );
-const touch = vec2( lagoonInterfaceRipple( vWorld.xz ).yz );
+const touch = lagoonInterfaceRipple(vWorld.xz).yz.add(weatherRainSlope(vWorld.xz,uTime,pixel));
 const specCoarse = vec2().toVar(), specFine = vec2().toVar();
 const viewDist = float( length( vWorld.sub( cameraPosition ) ) );
 const coarseFp = float( max( .22, max( pixel.mul( 1.65 ), viewDist.mul( .0075 ) ) ) );
@@ -7301,7 +7395,11 @@ offset.mulAssign( smoothstep( .0, .035, min( margin.x, margin.y ) ) );
 const sceneColor = vec3( uBehind.sample( clamp( uv.add( offset ), div( .5, uSize ), sub( 1.0, div( .5, uSize ) ) ) ).rgb ).toVar();
 const reflected = vec3( reflect( ray, N ) );
 const fresnel = float( add( .0204, mul( .9796, pow( sub( 1.0, clamp( dot( ray.negate(), N ), 0., 1. ) ), 5.0 ) ) ) );
-const sky = vec3( mix( uSkyHorizon, uSkyTop, pow( max( reflected.y, 0.0 ), .8 ) ) );
+const sky = vec3( mix( uSkyHorizon, uSkyTop, pow( max( reflected.y, 0.0 ), .8 ) ) ).toVar();
+If(fresnel.greaterThan(.055),()=>{
+sky.assign(lagoonCloudSky(vWorld,reflected,weatherSkyGradient(sky,reflected.y),uSun,uSunColor,uNight));
+sky.assign(weatherRainCurtain(vWorld,reflected,sky,uNight));
+});
 const skyColor = vec3( encodeLagoonColor( vec4( lagoonTone( sky ), 1. ) ).rgb );
 const irradiance = float( dot( N, uSun ).div( max( .18, uSun.y ) ) );
 const facet = float( clamp( irradiance.sub( 1.0 ), - .27, .23 ) );
@@ -8222,7 +8320,7 @@ return shade();
 }
 function lagoonSkyFragmentNodes(bindings, shared){
 const { Fn, If, cameraPosition, clamp, dot, float, max, mix, normalize, pow, smoothstep, sub, vec2, vec3, vec4 } = THREE.TSL;
-const { lagoonEncode, lagoonTone, distantWater, lagoonGround, lagoonGalaxy } = shared;
+const { lagoonEncode, lagoonTone, distantWater, lagoonGround, lagoonGalaxy, weatherSkyGradient, lagoonCloudSky, weatherRainCurtain } = shared;
 const uDive = bindings.uniform('uDive', 'float');
 const uNight = bindings.uniform('uNight', 'float');
 const uTime = bindings.uniform('uTime', 'float');
@@ -8237,7 +8335,7 @@ const gl_FragColor = vec4( vec4( 0. ) ).toVar();
 const ray = vec3( normalize( vP.sub( cameraPosition ) ) );
 const dir = vec3( normalize( mix( ray, normalize( vP ), smoothstep( .0, .28, ray.y ) ) ) );
 const t = float( clamp( dir.y.mul( 1.6 ).add( 0.25 ), 0., 1. ) );
-const c = vec3( mix( uSkyHor, uSkyTop, pow( t, 0.8 ) ) ).toVar();
+const c = weatherSkyGradient(mix(uSkyHor,uSkyTop,pow(t,0.8)),ray.y).toVar();
 const sunD = float( max( dot( dir, normalize( uSunDir ) ), 0.0 ) );
 c.addAssign( uSunCol.mul( pow( sunD, 900.0 ).mul( 1.6 ).add( pow( sunD, 90.0 ).mul( 0.35 ) ).add( pow( sunD, 7.0 ).mul( 0.10 ) ) ).mul( sub( 1.0, uNight.mul( 0.85 ) ) ) );
 const moonD = float( max( dot( dir, normalize( uMoonDir ) ), 0.0 ) );
@@ -8246,8 +8344,9 @@ If( uNight.greaterThan( 0.01 ).and( dir.y.greaterThan( - 0.05 ) ), () => {
 const g = vec2( lagoonGalaxy( dir, uTime ) );
 c.addAssign( vec3( 0.22, 0.34, 0.65 ).mul( g.x ).add( vec3( 0.72, 0.84, 1.0 ).mul( g.y ) ).mul( uNight ) );
 } );
+c.assign(lagoonCloudSky(cameraPosition,ray,c,uSunDir,uSunCol,uNight));
 c.assign( lagoonGround( ray, c, uSkyTop, uSkyHor, uSunDir, uSunCol, uTime, uNight ) );
-gl_FragColor.assign( vec4( c, 1. ) );
+gl_FragColor.assign(vec4(weatherRainCurtain(cameraPosition,ray,c,uNight),1));
 gl_FragColor.rgb.assign( lagoonTone( gl_FragColor.rgb ) );
 gl_FragColor.rgb.assign( lagoonEncode( gl_FragColor.rgb ) );
 gl_FragColor.rgb.assign( mix( gl_FragColor.rgb, distantWater( ray ), uDive ) );
@@ -8271,7 +8370,7 @@ return shade();
 }
 function lagoonWaterFragmentNodes(bindings, shared){
 const { Discard, Fn, If, add, cameraPosition, clamp, div, dot, exp, float, fwidth, length, max, min, mix, mul, normalGeometry, normalize, pow, reflect, refract, select, smoothstep, step, sub, vec2, vec3, vec4 } = THREE.TSL;
-const { lagoonEncode, lagoonTone, fogNear, fogFar, baseTerrainH, distantWater, openWaterEdge, lagoonIOR, lagoonWaterFresnel, lagoonGalaxy, lagoonInterfaceSpectrumPair, lagoonInterfaceRipple, planktonLight, planktonColor, inSandGrid, sandHeightAt, sunInterfaceCoverage, sunInterfaceAt } = shared;
+const { lagoonEncode, lagoonTone, fogNear, fogFar, baseTerrainH, distantWater, openWaterEdge, lagoonIOR, lagoonWaterFresnel, lagoonGalaxy, lagoonInterfaceSpectrumPair, lagoonInterfaceRipple, planktonLight, planktonColor, inSandGrid, sandHeightAt, sunInterfaceCoverage, sunInterfaceAt, weatherRainSlope } = shared;
 const normal = normalGeometry;
 const uTime = bindings.uniform('uTime', 'float');
 const uRipple = bindings.uniform('uRipple', 'texture');
@@ -8316,6 +8415,7 @@ If( uLagoonSunReady.greaterThan( 0.0 ), () => {
 const blend = float( sunInterfaceCoverage( vW.xz ) );
 grad.assign( mix( grad, sunInterfaceAt( vW.xz ).yz, blend ) );
 } );
+grad.addAssign(weatherRainSlope(vW.xz,uTime,footprint).mul(wet));
 const N = vec3( normalize( vec3( grad.x.negate(), 1.0, grad.y.negate() ) ) );
 const reflected = vec3( reflect( ray, N ) );
 const flatRay = vec3( vec3( ray.x, ray.y.negate(), ray.z ) );
@@ -8513,10 +8613,10 @@ rays: [lagoonRaysVertex, lagoonRaysFragment, lagoonRayLibraries],
 raysMobile: [lagoonRaysVertex, (bindings,shared)=>lagoonRaysFragment(bindings,shared,true), lagoonRayLibraries],
 rayFilter: [lagoonRaysVertex, lagoonRayFilterFragment, []],
 rayComposite: [lagoonRaysVertex, lagoonRayCompositeFragment, []],
-sky: [lagoonSkyVertexNodes, lagoonSkyFragmentNodes, [lagoonOceanRegionNodes, lagoonOceanNodes, lagoonGalaxyNodes, lagoonMainlandNodes, lagoonGroundNodes, lagoonDistanceNodes]],
-sand: [lagoonSandVertexNodes, lagoonSandFragmentNodes, [lagoonNoiseNodes, lagoonSandDetailNodes, lagoonSurfClockNodes, lagoonSwashMotionNodes, lagoonSwashNodes, lagoonSunBoundsNodes, lagoonProjectedSunNodes, lagoonPlanktonFlowNodes, lagoonPlanktonDomainNodes, lagoonPlanktonOpticsNodes, lagoonWaveNodes, lagoonWaterColumnNodes, lagoonHeightNodes, lagoonReefContactNodes, lagoonOceanRegionNodes, lagoonOceanNodes, lagoonMainlandNodes, lagoonGroundNodes, lagoonCloudNodes, lagoonCurrentNodes, lagoonDistanceNodes]],
-day: [lagoonDayVertexNodes, lagoonDayFragmentNodes, [lagoonSpectrumNodes, lagoonNoiseNodes, lagoonSurfClockNodes, lagoonSwashMotionNodes, lagoonCurrentNodes, lagoonSwellNodes, lagoonOceanRegionNodes, lagoonHeightNodes, lagoonRippleNodes, lagoonCloudNodes, lagoonWaveNodes]],
-water: [lagoonWaterVertexNodes, lagoonWaterFragmentNodes, [lagoonSunBoundsNodes, lagoonMainlandNodes, lagoonTerrainNodes, lagoonHeightNodes, lagoonOceanRegionNodes, lagoonSpectrumNodes, lagoonPlanktonFlowNodes, lagoonPlanktonDomainNodes, lagoonNoiseNodes, lagoonPlanktonOpticsNodes, lagoonWaveNodes, lagoonWaterColumnNodes, lagoonGalaxyNodes, lagoonRippleNodes, lagoonDistanceNodes]],
+sky: [lagoonSkyVertexNodes, lagoonSkyFragmentNodes, [lagoonCloudNodes, lagoonRainNodes, lagoonOceanRegionNodes, lagoonOceanNodes, lagoonGalaxyNodes, lagoonMainlandNodes, lagoonGroundNodes, lagoonDistanceNodes]],
+sand: [lagoonSandVertexNodes, lagoonSandFragmentNodes, [lagoonNoiseNodes, lagoonSandDetailNodes, lagoonSurfClockNodes, lagoonSwashMotionNodes, lagoonSwashNodes, lagoonSunBoundsNodes, lagoonProjectedSunNodes, lagoonPlanktonFlowNodes, lagoonPlanktonDomainNodes, lagoonPlanktonOpticsNodes, lagoonWaveNodes, lagoonWaterColumnNodes, lagoonHeightNodes, lagoonReefContactNodes, lagoonOceanRegionNodes, lagoonCloudNodes, lagoonRainNodes, lagoonOceanNodes, lagoonMainlandNodes, lagoonGroundNodes, lagoonCurrentNodes, lagoonDistanceNodes]],
+day: [lagoonDayVertexNodes, lagoonDayFragmentNodes, [lagoonSpectrumNodes, lagoonNoiseNodes, lagoonSurfClockNodes, lagoonSwashMotionNodes, lagoonCurrentNodes, lagoonSwellNodes, lagoonOceanRegionNodes, lagoonHeightNodes, lagoonRippleNodes, lagoonCloudNodes, lagoonRainNodes, lagoonWaveNodes]],
+water: [lagoonWaterVertexNodes, lagoonWaterFragmentNodes, [lagoonRainNodes, lagoonSunBoundsNodes, lagoonMainlandNodes, lagoonTerrainNodes, lagoonHeightNodes, lagoonOceanRegionNodes, lagoonSpectrumNodes, lagoonPlanktonFlowNodes, lagoonPlanktonDomainNodes, lagoonNoiseNodes, lagoonPlanktonOpticsNodes, lagoonWaveNodes, lagoonWaterColumnNodes, lagoonGalaxyNodes, lagoonRippleNodes, lagoonDistanceNodes]],
 night: [lagoonNightVertexNodes, lagoonNightFragmentNodes, [lagoonSunBoundsNodes, lagoonMainlandNodes, lagoonTerrainNodes, lagoonHeightNodes, lagoonOceanRegionNodes, lagoonSpectrumNodes, lagoonPlanktonFlowNodes, lagoonPlanktonDomainNodes, lagoonNoiseNodes, lagoonPlanktonOpticsNodes, lagoonWaveNodes, lagoonWaterColumnNodes, lagoonGalaxyNodes, lagoonRippleNodes, lagoonDistanceNodes]],
 interface: [lagoonInterfaceVertexNodes, lagoonInterfaceFragmentNodes, [lagoonNoiseNodes, lagoonSurfClockNodes, lagoonSwashMotionNodes, lagoonCurrentNodes, lagoonSwellNodes, lagoonSunBoundsNodes, lagoonHeightNodes, lagoonSpectrumNodes, lagoonRippleNodes]],
 atlas: [lagoonAtlasVertexNodes, lagoonAtlasFragmentNodes, [lagoonSunBoundsNodes]],
@@ -8828,22 +8928,23 @@ const GLSL_OPEN_OCEAN=`
 uniform float uOceanPixelAngle;
 vec3 lagoonHorizonLight(vec3 ray,vec3 top,vec3 horizon,vec3 sun,vec3 sunColor,float night){
   vec3 air=mix(horizon,top,pow(clamp(max(ray.y,0.0)*1.6+.25,0.0,1.0),.8));
+  air=weatherSkyGradient(air,ray.y);
   float sunD=max(dot(ray,sun),0.0);
-  return air+sunColor*(.35*pow(sunD,90.0)+.10*pow(sunD,7.0))*(1.0-.85*night);
+  air+=sunColor*(1.6*pow(sunD,900.)+.35*pow(sunD,90.)+.10*pow(sunD,7.))*(1.0-.85*night);
+  return mix(air,vec3(.25,.36,.48)*mix(1.,.11,night),uWeatherSky.y*.76);
 }
 // Project each view ray onto the sea plane. World-space phase keeps the long
 // waves anchored as the camera moves, with no geometry or depth far limit.
 vec3 openOcean(vec3 ray,vec3 top,vec3 horizon,vec3 sun,vec3 sunColor,float t,float night){
   float grazing=max(.0001,-ray.y);
-  float distanceToSea=min(2500.0,cameraPosition.y/grazing);
+  float distanceToSea=cameraPosition.y/grazing;
   vec2 p=cameraPosition.xz+distanceToSea*ray.xz;
   vec3 air=lagoonHorizonLight(ray,top,horizon,sun,sunColor,night);
-  float haze=1.0-exp(-max(0.0,distanceToSea-45.0)*.006);
-  haze=max(haze,max(smoothstep(480.0,1200.0,distanceToSea),1.0-smoothstep(.002,.082,grazing)));
+  float haze=weatherAerialHaze(distanceToSea);
   if(haze>=1.0)return air;
   vec2 q=p+2.4*sin(dot(p,vec2(.053,.039))-.12*t)*vec2(.59,-.81);
   vec2 slope=vec2(0.);
-  for(int i=0;i<5;i++){
+  if(distanceToSea<480.)for(int i=0;i<5;i++){
     float j=float(i);
     vec2 k=(.10+.077*j)*vec2(cos(j*2.39996+.3),sin(j*2.39996+.3));
     float phase=dot(k,q)-sqrt(9.81*length(k))*t+j*1.43;
@@ -8854,7 +8955,7 @@ vec3 openOcean(vec3 ray,vec3 top,vec3 horizon,vec3 sun,vec3 sunColor,float t,flo
     float group=.69+.31*cos(dot(vec2(k.y,-k.x),p)*.31+j);
     slope-=.15*group*k*sin(phase)*(1.0-smoothstep(.35,1.8,footprint));
   }
-  slope*=smoothstep(.012,.065,grazing);
+  slope*=smoothstep(.010,.060,grazing)*(1.-smoothstep(80.,290.,distanceToSea));
   vec3 normal=normalize(vec3(-slope.x,1.0,-slope.y));
   float cosI=clamp(dot(-ray,normal),0.0,1.0);
   float cosT=sqrt(1.0-(1.0-cosI*cosI)/(1.333*1.333));
@@ -8863,6 +8964,15 @@ vec3 openOcean(vec3 ray,vec3 top,vec3 horizon,vec3 sun,vec3 sunColor,float t,flo
   float fresnel=.5*(rs*rs+rp*rp);
   vec3 reflected=reflect(ray,normal);
   vec3 sky=mix(horizon,top,pow(max(reflected.y,0.0),.8));
+  float resolved=smoothstep(.027,.080,fresnel*(1.0-haze));
+  if(resolved>0.0){
+    sky=weatherSkyGradient(sky,reflected.y);
+    vec3 surface=vec3(p.x,0.,p.y);
+    vec3 cloud=lagoonCloudSky(surface,reflected,sky,sun,sunColor,night);
+    sky=mix(sky,weatherRainCurtain(surface,reflected,cloud,night),resolved);
+  }
+  // The grazing Fresnel limit reflects the same horizon the eye sees.
+  sky=mix(air,sky,smoothstep(.0,.012,max(reflected.y,0.)));
   float offshore=smoothstep(-1.0,27.0,oceanRange(p));
   vec3 day=mix(vec3(.006,.145,.255),vec3(.009,.117,.209),offshore);
   vec3 deep=mix(day,vec3(.004,.012,.030),night);
@@ -8894,8 +9004,7 @@ vec3 lagoonGround(vec3 ray,vec3 sky,vec3 top,vec3 horizon,vec3 sun,vec3 sunColor
   }
   if(land<=0.0)return ground;
   vec3 sand=uDrySand*uBright*(.43+.57*max(sun.y,0.0));
-  float haze=max(1.0-exp(-distanceToSand*.0041),smoothstep(500.0,1200.0,distanceToSand));
-  haze=max(haze,1.0-smoothstep(.002,.026,abs(ray.y)));
+  float haze=max(weatherAerialHaze(distanceToSand),1.-smoothstep(.002,.026,abs(ray.y)));
   vec3 air=lagoonHorizonLight(ray,top,horizon,sun,sunColor,night);
   return mix(ground,mix(sand,air,haze),land);
 }
@@ -8991,40 +9100,249 @@ const GLSL_GALAXY = `
     }
     vec2 lagoonGalaxy(vec3 dir,float time){return lagoonGalaxySample(dir,dir,time);}
 `;
-function makeCloudShadowMap(){
-const size=128,data=new Uint8Array(size*size*4);
-function noise(u,v,tiles,salt){
-const x=u*tiles,y=v*tiles,i=Math.floor(x),j=Math.floor(y);
-const sx=smooth(0,1,x-i),sy=smooth(0,1,y-j);
-const at=(a,b)=>hash2(((a%tiles)+tiles)%tiles+salt,((b%tiles)+tiles)%tiles-salt);
-return lerp(lerp(at(i,j),at(i+1,j),sx),lerp(at(i,j+1),at(i+1,j+1),sx),sy);
+const weatherPresets={
+clear:   {coverage:.26, sheet:0,   tower:0,   base:88, thickness:25, speed:1.55, shade:.00, fogNear:2400, fogFar:45000, wet:0},
+cumulus: {coverage:.39, sheet:0,   tower:.10, base:85, thickness:48, speed:1.75, shade:.07, fogNear:2200, fogFar:32000, wet:0},
+cloudy:  {coverage:.57, sheet:.18, tower:.27, base:81, thickness:62, speed:2.05, shade:.21, fogNear:145, fogFar:830, wet:0},
+overcast:{coverage:.86, sheet:1,   tower:.05, base:73, thickness:29, speed:2.20, shade:.65, fogNear:65, fogFar:420, wet:0},
+squall:  {coverage:.47, sheet:.10, tower:1,   base:78, thickness:116,speed:2.65, shade:.33, fogNear:95, fogFar:520, wet:1}
+};
+const weatherMinutes={
+clear:[40,100],cumulus:[28,65],cloudy:[20,45],overcast:[25,45],squall:[14,28]
+};
+const weatherTransitions={
+clear:   [54,38,7,0,1],
+cumulus: [40,35,20,1,4],
+cloudy:  [29,40,18,4,9],
+overcast:[24,38,35,0,3],
+squall:  [51,45,4,0,0]
+};
+const weatherStormRadii=[93,72];
+const weatherKinds=Object.keys(weatherPresets);
+const weatherSecondsPerMinute=3;
+const weatherBlendMinutes=6;
+const weatherToggleSeconds=2;
+function weatherUnit(n){return Math.max(0,Math.min(1,n));}
+function weatherEase(n){n=weatherUnit(n);return n*n*(3-2*n);}
+function weatherMix(a,b,t){return a*(1-t)+b*t;}
+function weatherRandom(seed){
+let state=seed>>>0;
+return ()=>{
+state=(state+0x9e3779b9)>>>0;
+let n=state;
+n=Math.imul(n^(n>>>16),0x21f0aaad);
+n=Math.imul(n^(n>>>15),0x735a2d97);
+return ((n^(n>>>15))>>>0)/4294967296;
+};
 }
-for(let y=0;y<size;y++)for(let x=0;x<size;x++){
-const u=(x+.5)/size,v=(y+.5)/size;
-const bend=.12*(noise(u,v,3,47)-.5);
-const density=.57*noise(u+bend,v,5,12)+.30*noise(u,v-bend,10,72)+.13*noise(u,v,20,33);
-const value=Math.round(255*smooth(.32,.70,density));
-const i=(y*size+x)*4;data[i]=value;data[i+1]=value;data[i+2]=value;data[i+3]=255;
+function weatherName(name){return weatherKinds.includes(name)?name:null;}
+function parseLagoonWeather(search,fallbackSeed=18603){
+const params=new URLSearchParams(search);
+const seed=params.get('weatherSeed');
+return {fixed:weatherName(params.get('weather')),seed:/^\d+$/.test(seed??'')?Number(seed)>>>0:fallbackSeed};
 }
-const map=new THREE.DataTexture(data,size,size,THREE.RGBAFormat);
-map.wrapS=map.wrapT=THREE.RepeatWrapping;
-map.minFilter=THREE.LinearMipmapLinearFilter;map.magFilter=THREE.LinearFilter;
-map.generateMipmaps=true;map.needsUpdate=true;
-return map;
+function weatherState(source,target,blend,out){
+for(const key of Object.keys(source))out[key]=weatherMix(source[key],target[key],blend);
 }
-const cloudShadowUniforms={uCloudMap:{value:makeCloudShadowMap()},uCloudStrength:{value:1}};
+function makeLagoonWeather({seed,fixed,enabled=true,time=0}){
+const random=weatherRandom(seed);
+const heading=-.52+(random()-.5)*.8;
+const windX=Math.cos(heading),windZ=Math.sin(heading);
+const stormSide=(random()-.5)*30;
+let kind=fixed||'clear',previous=kind,entered=time,stormStart=time;
+const duration=name=>weatherMix(...weatherMinutes[name],random())*weatherSecondsPerMinute;
+let until=time+duration(kind),last=time,offset=0;
+let enabledWeight=Number(enabled),weightFrom=enabledWeight,changed=time;
+const metrics={},state={};
+function next(day){
+const pm=weatherEase((day-.25)/.07)*(1-weatherEase((day-.43)/.07));
+const weights=weatherTransitions[kind].map((weight,i)=>weight*
+(i===1?1+.7*pm:i===4?1+2*pm:1));
+let pick=random()*weights.reduce((sum,n)=>sum+n,0);
+return weatherKinds[weights.findIndex(weight=>(pick-=weight)<0)];
+}
+function distance(from,to){
+const transitionTime=weatherBlendMinutes*weatherSecondsPerMinute;
+const a=weatherUnit((from-entered)/transitionTime),b=weatherUnit((to-entered)/transitionTime);
+const integral=n=>n*n*n*(1-.5*n);
+const targetTime=transitionTime*(integral(b)-integral(a))+Math.max(0,to-entered-transitionTime)-
+Math.max(0,from-entered-transitionTime);
+return weatherPresets[previous].speed*(to-from)+
+(weatherPresets[kind].speed-weatherPresets[previous].speed)*targetTime;
+}
+return {
+update(now,day,isEnabled=enabled){
+while(!fixed&&now>=until){
+offset+=distance(last,until);
+last=until;entered=until;
+const upcoming=next(day);
+previous=kind;kind=upcoming;
+if(kind==='squall')stormStart=entered;
+until=entered+duration(kind);
+}
+offset+=distance(last,now);last=now;
+const blend=weatherEase((now-entered)/(weatherBlendMinutes*weatherSecondsPerMinute));
+weatherState(weatherPresets[previous],weatherPresets[kind],blend,metrics);
+if(isEnabled!==enabled){weightFrom=enabledWeight;enabled=isEnabled;changed=now;}
+enabledWeight=weatherMix(weightFrom,Number(enabled),weatherEase((now-changed)/weatherToggleSeconds));
+weatherState(weatherPresets.clear,metrics,enabledWeight,state);
+const along=fixed?-84:-185+(now-stormStart)*3.2;
+state.stormX=along*windX-stormSide*windZ-13;
+state.stormZ=along*windZ+stormSide*windX+8;
+state.windX=windX*state.speed;state.windZ=windZ*state.speed;
+state.driftX=windX*offset;state.driftZ=windZ*offset;
+state.kind=enabledWeight>0?kind:'clear';
+state.enabled=enabled;state.fixed=fixed;state.seed=seed;
+return state;
+}
+};
+}
+function cloudLayerPoint(origin,dir,height,refractUnderwater=false){
+const [x,y,z]=origin,[dx,dy,dz]=dir;
+const surfaceY=refractUnderwater?Math.max(y,0):y;
+const underwater=refractUnderwater?Math.max(-y,0)/Math.sqrt(1-(1-dy*dy)/(1.333**2))/1.333:0;
+const distance=(height-surfaceY)/Math.max(.018,dy)+underwater;
+return [x+dx*distance,z+dz*distance];
+}
+const weatherTileMetres=1360;
+function makeWeatherField(seed,size=256){
+const random=weatherRandom(seed),cells=10,data=new Uint8Array(size*size*4);
+const clouds=Array.from({length:cells*cells},()=>[
+.18+.64*random(),.18+.64*random(),.27+.26*random(),.18+.31*random(),.51+.49*random()
+]);
+const wrap=(v,n)=>(v%n+n)%n;
+const noise=(x,y,n,salt)=>{
+x*=n;y*=n;
+const i=Math.floor(x),j=Math.floor(y),a=weatherEase(x-i),b=weatherEase(y-j);
+const at=(u,v)=>hash2(wrap(u,n)+salt,wrap(v,n)-salt);
+return lerp(lerp(at(i,j),at(i+1,j),a),lerp(at(i,j+1),at(i+1,j+1),a),b);
+};
+const salt=31+seed%521;
+for(let j=0;j<size;j++)for(let i=0;i<size;i++){
+const u=(i+.5)/size,v=(j+.5)/size;
+const fine=noise(u,v,65,salt+8),billow=noise(u,v,29,salt+5),slow=noise(u,v,8,salt);
+const x=u*cells+.55*(billow-.5),z=v*cells+.38*(fine-.5);
+const cx=Math.floor(x),cz=Math.floor(z);
+let shape=0;
+for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
+const a=cx+dx,b=cz+dz;
+const [px,pz,rx,rz,peak]=clouds[wrap(b,cells)*cells+wrap(a,cells)];
+const ox=(x-a-px)/rx,oz=(z-b-pz)/rz;
+shape=Math.max(shape,peak*Math.max(0,1-.56*(ox*ox+oz*oz)));
+}
+const at=(j*size+i)*4;
+data[at]=Math.round(255*weatherUnit(shape*.82+.13*billow+.08*fine));
+data[at+1]=Math.round(255*weatherUnit(.35+.40*slow+.18*billow+.07*fine));
+data[at+2]=Math.round(255*fine);
+data[at+3]=255;
+}
+return data;
+}
+const weatherParams=parseLagoonWeather(location.search,compareMode?comparisonSeed:crypto.getRandomValues(new Uint32Array(1))[0]);
+const weatherTexture=new THREE.DataTexture(makeWeatherField(weatherParams.seed),256,256,THREE.RGBAFormat);
+weatherTexture.wrapS=weatherTexture.wrapT=THREE.RepeatWrapping;
+weatherTexture.minFilter=THREE.LinearMipmapLinearFilter;weatherTexture.magFilter=THREE.LinearFilter;
+weatherTexture.generateMipmaps=true;weatherTexture.needsUpdate=true;
+const cloudShadowUniforms={
+uCloudMap:{value:weatherTexture},uCloudStrength:{value:1},
+uCloudLayer:{value:new THREE.Vector4()},uCloudDrift:{value:new THREE.Vector2()},
+uCloudStorm:{value:new THREE.Vector3()},uWeatherSky:{value:new THREE.Vector2()},
+uWeatherVisibility:{value:new THREE.Vector2()},uWeatherRain:{value:0},uWeatherRainLocal:{value:0}
+};
 const GLSL_LAGOON_CLOUDS=`
 uniform sampler2D uCloudMap;
-uniform float uCloudStrength;
+uniform float uCloudStrength,uWeatherRain,uWeatherRainLocal;
+uniform vec2 uCloudDrift,uWeatherSky,uWeatherVisibility;
+uniform vec3 uCloudStorm;
+uniform vec4 uCloudLayer; // base, thickness, coverage threshold, sheet weight
+vec2 weatherFieldUV(vec2 worldXZ){
+  return (worldXZ-uCloudDrift)/${weatherTileMetres}.0+vec2(.342,.613);
+}
+float weatherStormCore(vec2 worldXZ){
+  vec2 q=(worldXZ-uCloudStorm.xy)/vec2(${weatherStormRadii.map(n=>n.toFixed(1)).join(',')});
+  return 1.0-smoothstep(.04,1.0,dot(q,q));
+}
+float weatherColumn(vec2 worldXZ,float mip){
+  vec3 field=textureLod(uCloudMap,weatherFieldUV(worldXZ),mip).rgb;
+  float hill=mix(field.r,field.g,uCloudLayer.w)-uCloudLayer.z;
+  float tower=uCloudStorm.z*weatherStormCore(worldXZ)*(.53+.40*field.b);
+  return min(1.,smoothstep(-.045,.50,hill)*mix(1.20,.77,uCloudLayer.w)+tower);
+}
 float lagoonCloudLight(vec3 point,vec3 sun,float t,float night){
-  float daylight=(1.0-night)*smoothstep(.02,.29,sun.y)*uCloudStrength;
+  float daylight=(1.0-night)*smoothstep(.025,.21,sun.y)*uCloudStrength;
   if(daylight<=.001)return 1.;
-  vec3 down=refract(-sun,vec3(0.,1.,0.),1./1.333);
-  vec2 atSurface=point.xz+down.xz*(max(-point.y,0.)/down.y);
-  vec2 projected=atSurface+(32.0-max(point.y,0.))*sun.xz/max(.06,sun.y);
-  vec2 uv=(projected-vec2(.32,-.17)*t)/82.0+vec2(.34,.61);
-  return 1.0-.40*daylight*texture2D(uCloudMap,uv).r;
-}`;
+  vec3 waterRay=refract(-sun,vec3(0.,1.,0.),1./1.333);
+  vec2 atSurface=point.xz+waterRay.xz*(max(-point.y,0.)/waterRay.y);
+  float height=uCloudLayer.x+uCloudLayer.y*.16;
+  vec2 projected=atSurface+(height-max(point.y,0.))*sun.xz/max(.018,sun.y);
+  float optical=weatherColumn(projected,.55);
+  return (1.0-daylight*.79*smoothstep(.09,.54,optical))*(1.0-uWeatherRainLocal*.38);
+}
+float weatherAerialHaze(float distanceToSurface){
+  return smoothstep(uWeatherVisibility.x,uWeatherVisibility.y,distanceToSurface);
+}
+vec3 weatherSkyGradient(vec3 air,float up){
+  vec3 blue=mix(vec3(.16,.42,.73),vec3(.006,.060,.30),pow(clamp(up*2.8,0.,1.),.75));
+  return mix(air,blue,uWeatherSky.x);
+}
+vec3 lagoonCloudSky(vec3 eye,vec3 ray,vec3 air,vec3 sun,vec3 sunColor,float night){
+  air=mix(air,vec3(.25,.36,.48)*mix(1.,.11,night),uWeatherSky.y*.76);
+  if(ray.y<=.012||eye.y>=uCloudLayer.x)return air;
+  vec2 slope=ray.xz/max(.018,ray.y);
+  float rim=max(dot(sun,ray),0.);
+  vec3 light=mix(sunColor,vec3(1.,.98,.94),.22)*(1.12+.32*pow(rim,6.));
+  vec3 shadow=mix(vec3(.34,.44,.56),vec3(.36,.38,.43),uCloudLayer.w);
+  shadow=mix(shadow,shadow*vec3(1.13,.77,.58),1.0-smoothstep(.08,.50,sun.y));
+  light=mix(light,vec3(.13,.19,.30),night);
+  shadow=mix(shadow,vec3(.024,.042,.081),night);
+  float mip=mix(2.4,.15,smoothstep(.018,.19,ray.y));
+  // Estimate the front and crown continuously to avoid stacked sheet edges.
+  float thickness=uCloudLayer.y*mix(.23,1.0,smoothstep(.04,.40,ray.y));
+  vec2 foot=eye.xz+slope*(uCloudLayer.x-eye.y+uCloudLayer.y*.16);
+  float lower=weatherColumn(foot,mip);
+  float upper=weatherColumn(foot+slope*(thickness*.32),mip);
+  float body=max(lower,upper*.94);
+  float opacity=smoothstep(.04,.37,body)*smoothstep(.012,.065,ray.y);
+  float relief=clamp(.24+.54*upper+.55*(upper-lower)+.15*dot(ray,sun),0.,1.);
+  return mix(air,mix(shadow,light,relief),opacity);
+}
+float weatherRainSpan(vec3 eye,vec3 ray){
+  if(uWeatherRain<.002||eye.y<-.01)return 0.;
+  vec2 radii=vec2(${weatherStormRadii.map(n=>n.toFixed(1)).join(',')});
+  vec2 q=(eye.xz-uCloudStorm.xy)/radii,d=ray.xz/radii;
+  float a=max(1e-8,dot(d,d));
+  float mid=-dot(q,d)/a;
+  float hole=1.-dot(q,q)+a*mid*mid;
+  if(hole<=0.)return 0.;
+  float halfSpan=sqrt(hole/a);
+  float dy=ray.y>=0.?max(.0001,ray.y):min(-.0001,ray.y);
+  vec2 hs=(vec2(.01,uCloudLayer.x)-eye.y)/dy;
+  float entry=max(0.,max(mid-halfSpan,min(hs.x,hs.y)));
+  float exit=min(mid+halfSpan,max(hs.x,hs.y));
+  float span=max(0.,exit-entry);
+  vec2 p=q+d*(entry+exit)*.5;
+  float strips=.82+.18*sin(63.*p.x+50.*p.y+2.*sin(13.*p.y));
+  return .88*(1.-exp(-.022*span*uWeatherRain*strips*(1.-.40*dot(p,p))));
+}
+vec3 weatherRainCurtain(vec3 eye,vec3 ray,vec3 color,float night){
+  return mix(color,vec3(.31,.38,.45)*mix(1.,.12,night),weatherRainSpan(eye,ray));
+}
+vec2 weatherRainSlope(vec2 p,float time,float footprint){
+  if(uWeatherRainLocal<.008||footprint>=.20)return vec2(0.);
+  vec2 grid=p*2.7;
+  vec2 cell=floor(grid);
+  float h=fract(dot(cell,vec2(.75487766,.56984029)));
+  vec2 centre=vec2(.29)+vec2(h,fract(h*21.73))*.42;
+  vec2 radial=fract(grid)-centre;
+  float distanceToDrop=length(radial);
+  float age=fract(time*(1.55+.47*h)+h*7.9);
+  float ring=(distanceToDrop-age*.25)/.061;
+  float envelope=1.-smoothstep(.15,1.,abs(ring));
+  float slope=(1.-3.*ring*ring)*envelope*(1.-age)*(1.-age);
+  slope*=.095*uWeatherRainLocal*(1.-smoothstep(.055,.20,footprint));
+  return radial*(slope/max(.04,distanceToDrop));
+}
+`;
 const lagoonSpectrumShears=[
 [.118,.068,2.12,.047,.63],[-.145,.197,1.32,.079,2.41],[.712,-.471,.37,.183,4.17]
 ];
@@ -9522,7 +9840,7 @@ renderer.shadowMap.enabled=true;
 renderer.shadowMap.type=THREE.PCFShadowMap;
 if(rendererMode!=='webgl') installLagoonNodeMaterials();
 const scene=new THREE.Scene();
-scene.fog=new THREE.Fog(0xd8f2e8,70,150);
+scene.fog=new THREE.Fog(0x7bb4e1,weatherPresets.clear.fogNear,weatherPresets.clear.fogFar);
 const camera=new THREE.PerspectiveCamera(48,1,0.045,300);
 const SUN_DIR=new V3(-0.45,0.75,-0.35).normalize();
 const sun=new THREE.DirectionalLight(0xfff2dd,1.5*lagoonLightScale);
@@ -9550,7 +9868,7 @@ side:THREE.BackSide,depthWrite:false,fog:false,
 uniforms:{uDrySand:lagoonDrySand,uBright:lagoonSandLight,uOceanPixelAngle:lagoonOceanPixelAngle,uOceanRegion:lagoonOceanRegion,uDive:{value:0},uNight:{value:0},uTime:{value:0},uWaterDistance:lagoonDistance,
 uSkyTop:{value:new THREE.Color(0x73c4e8)},uSkyHor:{value:new THREE.Color(0xeaf7ee)},
 uSunDir:{value:SUN_DIR},uMoonDir:{value:new THREE.Vector3(0.35,0.62,0.55)},
-uSunCol:{value:new THREE.Color(0xfff2dd)}},
+uSunCol:{value:new THREE.Color(0xfff2dd)},...cloudShadowUniforms},
 vertexShader:`varying vec3 vP;
     void main(){
       vP=position;
@@ -9563,6 +9881,7 @@ fragmentShader:`varying vec3 vP;
     uniform vec3 uMoonDir,uSunCol;
     ${GLSL_WATER_DISTANCE}
     ${GLSL_OCEAN_REGION}
+    ${GLSL_LAGOON_CLOUDS}
     ${GLSL_OPEN_OCEAN}
     ${GLSL_LAGOON_GROUND}
     ${GLSL_GALAXY}
@@ -9570,7 +9889,7 @@ fragmentShader:`varying vec3 vP;
       vec3 ray=normalize(vP-cameraPosition);
       vec3 dir=normalize(mix(ray,normalize(vP),smoothstep(.0,.28,ray.y)));
       float t=clamp(dir.y*1.6+0.25,0.,1.);
-      vec3 c=mix(uSkyHor,uSkyTop,pow(t,0.8));
+      vec3 c=weatherSkyGradient(mix(uSkyHor,uSkyTop,pow(t,0.8)),ray.y);
       // sun / moon disc + halo (fake selective bloom)
       float sunD=max(dot(dir,normalize(uSunDir)),0.0);
       c+=uSunCol*(pow(sunD,900.0)*1.6+pow(sunD,90.0)*0.35+pow(sunD,7.0)*0.10)*(1.0-uNight*0.85);
@@ -9581,7 +9900,9 @@ fragmentShader:`varying vec3 vP;
         vec2 g=lagoonGalaxy(dir,uTime);
         c+=(vec3(0.22,0.34,0.65)*g.x+vec3(0.72,0.84,1.0)*g.y)*uNight;
       }
+      c=lagoonCloudSky(cameraPosition,ray,c,uSunDir,uSunCol,uNight);
       c=lagoonGround(ray,c,uSkyTop,uSkyHor,uSunDir,uSunCol,uTime,uNight);
+      c=weatherRainCurtain(cameraPosition,ray,c,uNight);
       gl_FragColor=vec4(c,1.);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -11913,7 +12234,7 @@ shoreFoam.renderOrder=3;
 scene.add(shoreFoam);
 }
 const waterUniforms={
-...planktonUniforms,
+...planktonUniforms,...cloudShadowUniforms,
 uSandHeight:sandHeightUniform,uTime:timeU,uOceanRegion:lagoonOceanRegion,uWaterDistance:lagoonDistance,uRipple:{value:null},uCpu:{value:cpuGrid?1:0},uNight:{value:0},
 uMirror:{value:mirrorTarget.texture},uMirrorVP:{value:mirrorViewProjection},
 uMirrorReady:mirrorReady,uSun:{value:SUN_DIR},uSunColor:skyMat.uniforms.uSunCol,
@@ -11995,6 +12316,7 @@ fragmentShader:`
         return mix(h,h*2.0-1.0,uCpu);
       }
       ${GLSL_LAGOON_OPTICS}
+      ${GLSL_LAGOON_CLOUDS}
       ${GLSL_WATER_DISTANCE}
       ${GLSL_OCEAN_REGION}
       ${GLSL_GALAXY}
@@ -12077,11 +12399,13 @@ fragmentShader:`
         float wet=smoothstep(.035,.62,depth);
         vec2 baseSpec,fineSpec;
         lagoonInterfaceSpectrumPair(vW.xz,t,max(.113,footprint),max(.055,footprint),baseSpec,fineSpec);
+        vec2 rainSlope=weatherRainSlope(vW.xz,t,footprint);
         vec2 grad=wet*(baseSpec+lagoonInterfaceRipple(vW.xz).yz);
         if(uLagoonSunReady>0.0){
           float blend=sunInterfaceCoverage(vW.xz);
           grad=mix(grad,sunInterfaceAt(uLagoonSunSurface,vW.xz).yz,blend);
         }
+        grad+=wet*rainSlope;
         vec3 N=normalize(vec3(-grad.x,1.0,-grad.y));
         vec3 reflected=reflect(ray,N);
         vec3 flatRay=vec3(ray.x,-ray.y,ray.z);
@@ -12219,7 +12543,7 @@ fragmentShader:`
         float pixel=length(fwidth(vWorld.xz));
         float wet=smoothstep(.035,.62,depth);
         float windWeight=lagoonBreeze(vWorld.xz*.54,uTime*.63);
-        vec2 touch=lagoonInterfaceRipple(vWorld.xz).yz;
+        vec2 touch=lagoonInterfaceRipple(vWorld.xz).yz+weatherRainSlope(vWorld.xz,uTime,pixel);
         vec2 specCoarse,specFine;
         float viewDist=length(vWorld-cameraPosition);
         float coarseFp=max(.22,max(pixel*1.65,viewDist*.0075));
@@ -12245,6 +12569,10 @@ fragmentShader:`
         vec3 reflected=reflect(ray,N);
         float fresnel=.0204+.9796*pow(1.0-clamp(dot(-ray,N),0.,1.),5.0);
         vec3 sky=mix(uSkyHorizon,uSkyTop,pow(max(reflected.y,0.0),.8));
+        if(fresnel>.055){
+          sky=lagoonCloudSky(vWorld,reflected,weatherSkyGradient(sky,reflected.y),uSun,uSunColor,uNight);
+          sky=weatherRainCurtain(vWorld,reflected,sky,uNight);
+        }
         vec3 skyColor=linearToOutputTexel(vec4(toneMapping(sky),1.)).rgb;
         // A tilted sunlit facet intercepts a different flux per horizontal
         // area. Reference the flat facet so calm water keeps its exposure.
@@ -14362,7 +14690,7 @@ entry('acropora-pulchra','枝状轴孔珊瑚','Acropora pulchra','种','branch',
 [evidence('莫雷阿泻湖枝状珊瑚的现场研究','https://doi.org/10.1007/s00338-021-02076-z'),cotw('acropora-pulchra')]),
 entry('acropora-cytherea','桌状轴孔珊瑚','Acropora cytherea','种','plate','硬礁面上的固定支点','浅水泻湖及外礁坡上段','莫雷阿及社会群岛；近缘类群的分布仍在修订',
 ['patch-reef','fore-reef'],'莫雷阿采集过与模式产地相符的标本。','细支枝结成宽而薄的桌面，短枝从桌面向上生长。游戏的上下错层表现群体的侧向扩展。',
-[evidence('莫雷阿珊瑚标本与分类研究','https://coralprojectphoenix.org/2023/06/16/corals-of-moorea/'),cotw('acropora-cytherea')]),
+[evidence('莫雷阿珊瑚标本与分类研究','https://coralprojectphoenix.org/2023/06/16/corals-of-moorea/'),cotw('acropora-cytherea'),evidence('莫雷阿桌状轴孔珊瑚产卵观察','https://pmc.ncbi.nlm.nih.gov/articles/PMC12807792/')]),
 entry('porites-lobata','团块滨珊瑚','Porites lobata','种','massive','固定礁基或老珊瑚骨骼','浅水泻湖、后礁边缘及部分岸礁','热带太平洋，莫雷阿有记录',
 ['patch-reef'],'莫雷阿长期生态研究将此种列为调查对象。','厚实的群体堆成圆丘，表面分成钝圆的叶瓣。多株老滨珊瑚能构成泻湖内的礁头。',
 [evidence('Moorea Coral Reef LTER 重点类群','https://mcr.lternet.edu/sites/default/files/docs/MCR_LTER_Proposal_2004.pdf#page=27'),cotw('porites-lobata')]),
@@ -17131,20 +17459,27 @@ function bubbleBurst(){
 for(let i=0;i<55;i++)resetBubble(i,true);
 bubGeo.attributes.position.needsUpdate=true;
 }
-const fogAbove={c:new THREE.Color(0xd8f2e8),near:70,far:150};
+const fogAbove={c:scene.fog.color.clone(),near:scene.fog.near,far:scene.fog.far};
+const fogWeatherTint=new THREE.Color(0x879aab).convertSRGBToLinear();
 const fogUnder={c:lagoonDistance.value,near:16,far:52};
 const hemiAbove=new THREE.Color(0xbfe8ff),hemiUnder=new THREE.Color(0xc3ebee);
 function updateDiveEnv(dt,t){
-scene.fog.color.copy(fogAbove.c).lerp(fogUnder.c,uwFactor);
-scene.fog.near=lerp(fogAbove.near,fogUnder.near,uwFactor);
-scene.fog.far=lerp(fogAbove.far,fogUnder.far,uwFactor);
+const weatherShade=cloudShadowUniforms.uWeatherSky.value.y*(1-nightK);
+updateWeatherRain(t,lagoonWeatherState);
+const rain=cloudShadowUniforms.uWeatherRainLocal.value;
+const airNear=lerp(fogAbove.near,12,rain),airFar=lerp(fogAbove.far,111,rain);
+cloudShadowUniforms.uWeatherVisibility.value.set(airNear,airFar);
+scene.fog.color.copy(fogAbove.c).lerp(fogWeatherTint,weatherShade)
+.lerp(weatherRainFog,rain*(1-.80*nightK)).lerp(fogUnder.c,uwFactor);
+scene.fog.near=lerp(airNear,fogUnder.near,uwFactor);
+scene.fog.far=lerp(airFar,fogUnder.far,uwFactor);
 if(skyMat)skyMat.uniforms.uDive.value=uwFactor;
 showSubmergedSurface(camera.position.y);
 if(terrainMat)terrainMat.uniforms.uDive.value=uwFactor;
-sun.intensity=sunBaseIntensity*lerp(1.0,0.82,uwFactor);
-if(hemiLight){hemiLight.intensity=hemiBaseIntensity*lerp(1.0,0.88,uwFactor);
+sun.intensity=sunBaseIntensity*lerp(1.0,0.82,uwFactor)*(1-.69*weatherShade)*(1-.26*rain);
+if(hemiLight){hemiLight.intensity=hemiBaseIntensity*lerp(1.0,0.88,uwFactor)*(1-.24*weatherShade);
 hemiLight.color.copy(hemiAbove).lerp(hemiUnder,uwFactor);}
-renderer.toneMappingExposure=exposureBase*lerp(1.0,1.05,uwFactor);
+renderer.toneMappingExposure=exposureBase*lerp(1.0,1.05,uwFactor)*(1-.12*rain);
 const show=uwFactor>0.02;
 snow.visible=show;bubbles.visible=show;
 if(show){
@@ -17174,8 +17509,8 @@ const galaxyNormal=new V3(0.82,0.18,-0.54).normalize();
 const C=h=>new THREE.Color(h).convertSRGBToLinear();
 const TOD_KEYS=[
 {t:0.00,top:0x7fb6d9,hor:0xffd9b0,fog:0xf2e3cd,sun:0xffb37a,sunI:1.05,hemi:0.45,exp:1.02,ca:0.55,tint:0xffe2c4},
-{t:0.16,top:0x35a6e2,hor:0xcdf2e4,fog:0xc9f0e9,sun:0xfff6e8,sunI:1.52,hemi:0.61,exp:1.035,ca:1.16,tint:0xffffff},
-{t:0.25,top:0x2fa8e8,hor:0xc8f4e6,fog:0xc9f0e9,sun:0xfff8ea,sunI:1.62,hemi:0.65,exp:1.035,ca:1.23,tint:0xffffff},
+{t:0.16,top:0x35a6e2,hor:0xcdf2e4,fog:0x7bb4e1,sun:0xfff6e8,sunI:1.52,hemi:0.61,exp:1.035,ca:1.16,tint:0xffffff},
+{t:0.25,top:0x2fa8e8,hor:0xc8f4e6,fog:0x78b0db,sun:0xfff8ea,sunI:1.62,hemi:0.65,exp:1.035,ca:1.23,tint:0xffffff},
 {t:0.42,top:0x6fa8d8,hor:0xffe3ba,fog:0xe8e6cf,sun:0xffcf96,sunI:1.25,hemi:0.50,exp:1.03,ca:0.80,tint:0xffe9cf},
 {t:0.50,top:0x5d84c2,hor:0xffb37e,fog:0xf2d2b2,sun:0xffa05e,sunI:1.05,hemi:0.50,exp:1.20,ca:0.55,tint:0xfff0dd},
 {t:0.60,top:0x1d2f5e,hor:0x3d5a7d,fog:0x2c4a63,sun:0xbcd4ff,sunI:0.38,hemi:0.34,exp:1.10,ca:0.28,tint:0x9db8d8},
@@ -17214,6 +17549,7 @@ sunBaseIntensity=sun.intensity;
 hemiLight.intensity=lerp(a.hemi,b.hemi,f)*lagoonLightScale;
 hemiBaseIntensity=hemiLight.intensity;
 exposureBase=lerp(a.exp,b.exp,f);
+cloudShadowUniforms.uWeatherSky.value.x=smooth(.015,.15,t)*(1-smooth(.33,.47,t));
 todLerp(a.topC,b.topC,f,skyMat.uniforms.uSkyTop.value);
 todLerp(a.horC,b.horC,f,skyMat.uniforms.uSkyHor.value);
 skyMat.uniforms.uNight.value=nightK;
@@ -17299,7 +17635,7 @@ const pulse=age>=0&&age<gait.duration?Math.sin(Math.PI*age/gait.duration)**1.35:
 v.effort=lerp(v.effort,pulse,1-Math.exp(-dt*5.5));
 const [rx,rz,tx,tz]=route.point(v.s);
 v.s+=clamp((v.pos.x-rx)*tx+(v.pos.z-rz)*tz,-.5,1);
-const [cx,cz]=route.point(v.s+gait.look);
+const [cx,cz]=v.forageTarget??route.point(v.s+gait.look);
 let wx=cx-v.pos.x,wz=cz-v.pos.z;const w=Math.hypot(wx,wz)||1;wx/=w;wz/=w;
 if(v.companion&&pulse===0){
 const d=Math.max(.35,v.pos.distanceTo(camera.position));
@@ -17334,7 +17670,7 @@ const wantRate=clamp(courseError*1.6,-maxRate,maxRate);
 if(planning)v.yawRate=swimRate(v,'yawAccel',v.yawRate,wantRate,2.4,8,dt);
 else v.yawRate+=(wantRate-v.yawRate)*(1-Math.exp(-dt*(3.2+3*pulse)));
 v.yaw+=v.yawRate*dt;
-const wantSpeed=gait.cruise*(1+.09*Math.sin(t*.37+v.phase*2.1))+gait.burst*v.effort;
+const wantSpeed=gait.cruise*(v.forageTarget?.62:1)*(1+.09*Math.sin(t*.37+v.phase*2.1))+gait.burst*v.effort;
 if(planning){
 const turnSpeed=waypoint?lerp(.60,1,1-smooth(.25,1.5,Math.abs(courseError))):1;
 v.speed=Math.max(.12,swimRate(v,'swimAccel',v.speed,wantSpeed*turnSpeed*(v.clearanceSpeed??1),1.5,4,dt));
@@ -19495,7 +19831,7 @@ aliases:sp.key==='clownfish'?['橙鳍海葵鱼','Amphiprion chrysopterus']:[]};
 description:'在枝状珊瑚上方结成小群，取食随水流经过的浮游生物。受扰时退入珊瑚枝丛，随后游回上方。',foods:['plankton'],
 range:'莫雷阿泻湖的枝状珊瑚有实地记录',local:true,sources:[{title:'莫雷阿泻湖 · 枝状珊瑚鱼类现场调查',url:'https://pmc.ncbi.nlm.nih.gov/articles/PMC6852152/'}]},
 {id:'ray',name:'粉红鞭尾魟',scientificName:'Pateobatis fai',rank:'种',category:'软骨鱼',habitats:['sandy-lagoon','lagoon-channel'],
-description:'体盘沿沙底起伏，受扰时加速转向离开；细尾随着体盘和游速连续弯曲。',foods:['benthos'],range:'莫雷阿浅泻湖有实地观测',local:true,sources:[fieldSources.rays,{title:'Fishes of Australia · 粉红鞭尾魟',url:'https://fishesofaustralia.net.au/home/species/3528'}]},
+description:'体盘沿沙底起伏，受扰时加速转向离开；细尾随着体盘和游速连续弯曲。',foods:['benthos'],range:'莫雷阿浅泻湖有实地观测',local:true,sources:[fieldSources.rays,{title:'Fishes of Australia · 粉红鞭尾魟',url:'https://fishesofaustralia.net.au/home/species/3528'},{title:'莫雷阿粉红鞭尾魟活动观测',url:'https://sfi-cybium.fr/sites/default/files/pdfs-cybium/14-Gaspar%20535.pdf'}]},
 {id:'shark',name:'黑鳍礁鲨',scientificName:'Carcharhinus melanopterus',rank:'种',category:'软骨鱼',habitats:['lagoon-channel','fore-reef'],
 description:'沿礁缘巡游，靠近鲹群时鱼群会避让。游戏只模拟接近和逃逸。',foods:[],range:'莫雷阿浅泻湖有实地观测',local:true,sources:[fieldSources.rays]},
 {id:'orca',name:'虎鲸',scientificName:'Orcinus orca',rank:'种',category:'海洋哺乳动物',habitats:['fore-reef'],
@@ -19540,7 +19876,7 @@ for(const [category,rows] of Object.entries(lagoonLibraries)){
 catalog[category]=rows.map(row=>category==='communities'?{...row,members:lagoonMembersOf(row.id)}:
 {...row,habitats:lagoonCommunityIds(row,category)});
 }
-return JSON.parse(JSON.stringify({...catalog,associations:LAGOON_ASSOCIATIONS,counts:lagoonFieldCounts(),resourceLevels:reefResources,population:lagoonCensus(),wildlife:lagoonWildlifeCensus()}));
+return JSON.parse(JSON.stringify({...catalog,associations:LAGOON_ASSOCIATIONS,counts:lagoonFieldCounts(),resourceLevels:reefResources,population:lagoonCensus(),wildlife:lagoonWildlifeCensus(),observations:lagoonObservationSnapshot()}));
 }
 const LAGOON_ECOLOGY_STEP=1;
 const residentSpecies=[...SPECIES,{
@@ -19853,6 +20189,8 @@ const saved=decodeLagoonWildlife(lagoonWildlife.storage.getItem(lagoonWildlife.s
 const offline=lagoonOfflineProgress(saved.simulation?.savedAt,clock());
 Object.assign(lagoonWildlife,{day:saved.day+offline.days,records:saved.entries});
 if(saved.simulation?.world)restoreLagoonHabitat(saved.simulation.world,offline);
+restoreLagoonObservations(saved.simulation?.observations);
+restoreLagoonRareSchedule(saved.simulation?.rareSchedule);
 }catch(error){console.warn('鱼类来访记录读取失败',error);}
 }
 function saveLagoonWildlife(force=false){
@@ -19860,7 +20198,7 @@ if(!lagoonWildlife.storage||(!force&&!lagoonWildlife.dirty))return;
 try{
 lagoonWildlife.storage.setItem(lagoonWildlife.storageKey,
 encodeLagoonWildlife(lagoonWildlife.records,lagoonWildlife.day,{
-savedAt:lagoonWildlife.clock(),world:captureLagoonHabitat()
+savedAt:lagoonWildlife.clock(),world:captureLagoonHabitat(),observations:lagoonObservations,rareSchedule:lagoonRareSchedule
 }));
 }catch(error){
 console.warn('鱼类来访记录保存失败',error);
@@ -19927,7 +20265,6 @@ lagoonStock[f.sp.key].capacity>claimants+.70);
 }
 const distance=f.pos.distanceToSquared(eye),submerged=eye.y<-.12;
 const nearby=f.g.visible&&!f.ecologyAbsent&&distance<9&&submerged;
-if(f.g.visible&&!f.ecologyAbsent&&distance<95)lagoonMarkSighted(row);
 if(nearby&&motion>2&&distance<3)interactWithLagoonFish(row,'startle',state.day,t);
 if(nearby&&motion<.70&&lagoonCurrentFear(row,t)<.25)
 interactWithLagoonFish(row,'quiet',state.day,t);
@@ -20046,6 +20383,226 @@ advanceLagoonFoodWeb(at,.30);
 updateRockColonization(at);
 }
 refreshLiveReefFoundation(timeU.value);
+}
+const LAGOON_OBSERVATION_GAP=20/LAGOON_GAME_DAY_SECONDS;
+let lagoonObservations={};
+let nextLagoonSurvey=0;
+function addLagoonObservation(records,entry,day){
+const key=entry.behavior?'behavior/'+entry.behavior:'seen/'+entry.subject;
+const prior=records[key];
+if(!prior){
+records[key]={...entry,id:key,firstDay:day,lastDay:day,count:1};
+return;
+}
+if(day-prior.lastDay>=LAGOON_OBSERVATION_GAP)prior.count++;
+prior.lastDay=day;
+}
+function restoreLagoonObservations(saved){
+lagoonObservations=Object.fromEntries(Object.entries(saved??{}).slice(0,160).filter(([id,row])=>
+id===row?.id&&typeof row.subject==='string'&&['animals','corals','seagrasses','macroalgae'].includes(row.category)&&typeof row.name==='string'&&
+Number.isInteger(row.count)&&row.count>0&&Number.isFinite(row.firstDay)&&Number.isFinite(row.lastDay)&&
+row.firstDay>=0&&row.lastDay>=row.firstDay&&row.lastDay<=lagoonWildlife.day));
+}
+function lagoonObservationSnapshot(){
+return Object.values(lagoonObservations).map(row=>({...row,daysAgo:Math.max(0,lagoonWildlife.day-row.lastDay)}))
+.sort((a,b)=>b.lastDay-a.lastDay||a.name.localeCompare(b.name,'zh-CN'));
+}
+function pointInLagoonView(point,eye,projected,range){
+if(eye.position.distanceToSquared(point)>range*range)return false;
+projected.copy(point).project(eye);
+return projected.z>=-1&&projected.z<=1&&Math.abs(projected.x)<.96&&Math.abs(projected.y)<.96;
+}
+let lagoonSurveyPoint,lagoonSurveyProjected;
+function lagoonSurveyVisible(point,range=13){
+lagoonSurveyProjected??=new V3();
+return pointInLagoonView(point,camera,lagoonSurveyProjected,range);
+}
+function observeLagoonSubject(category,subject,name,behavior){
+addLagoonObservation(lagoonObservations,{category,subject,name,behavior},lagoonWildlife.day);
+lagoonWildlife.dirty=true;
+}
+function surveyLagoonObservations(t){
+if(compareMode||t<nextLagoonSurvey)return;
+nextLagoonSurvey=t+1;
+camera.updateMatrixWorld();
+for(const f of fishes){
+const sheltered=f.sp.key==='shrimpgoby'&&f.burrowUntil>t&&lagoonSurveyVisible(f.home,6);
+if(!(f.g.visible&&lagoonSurveyVisible(f.pos))&&!sheltered)continue;
+const {key,name}=f.sp;
+const individual=lagoonWildlife.records[f.wildlifeId];
+if(individual)lagoonMarkSighted(individual);
+observeLagoonSubject('animals',key,name);
+if(sheltered)observeLagoonSubject('animals',key,'虾虎鱼躲进沙洞','goby-shelter');
+if(f.grazeT>0&&f.sp.feed==='algae')
+observeLagoonSubject('animals',key,'条纹刺尾鱼在礁边啃藻','tang-grazing');
+}
+for(const v of visitors)if(v.g.visible&&!v.ecologyAbsent&&lagoonSurveyVisible(v.pos,17)){
+const individual=lagoonWildlife.records[v.wildlifeId];
+if(individual)lagoonMarkSighted(individual);
+observeLagoonSubject('animals',v.kind,v.identity.species);
+}
+if(bait.visible&&baitFish.some((f,i)=>i%20===0&&lagoonSurveyVisible(f.pos,17)))
+observeLagoonSubject('animals','scad',SILVER_SCAD.name);
+if(chromisSchool?.mesh.count&&lagoonSurveyVisible(chromisSchool.home.habitat,14))
+observeLagoonSubject('animals','chromis','蓝绿光鳃鱼');
+if(offshore.active&&offshore.models.slice(0,offshore.active.count).some(m=>m.root.visible&&lagoonSurveyVisible(m.root.position,48)))
+observeLagoonSubject('animals','orca','虎鲸');
+if(habitatPts.anemone.some(p=>lagoonSurveyVisible(p,11)))
+observeLagoonSubject('animals','host-anemone','壮丽海葵');
+for(const s of reefSeats)if(t>s.growthBirth+.45&&lagoonSurveyVisible(s.habitat,14)){
+const coral=getLagoonCoral(s.taxonId);
+if(coral)observeLagoonSubject('corals',s.taxonId,coral.name);
+}
+const plants=new Set();
+lagoonSurveyPoint??=new V3();
+function plant(id,x,y,z){
+if(plants.has(id)||id==='generic'||!lagoonSurveyVisible(lagoonSurveyPoint.set(x,y+.13,z),11))return;
+const entry=getLagoonPlant(id);
+if(!entry)return;
+const category=entry.category==='seagrass'?'seagrasses':'macroalgae';
+observeLagoonSubject(category,id,entry.name);plants.add(id);
+}
+for(const pool of plantPools.values())for(let i=0;i<pool.roots.length;i++){
+const o=3*i;
+plant(pool.roots[i].id,pool.offsets[o],pool.offsets[o+1],pool.offsets[o+2]);
+}
+for(let i=0;i<grassLeaves;i++)if(grassShootRefs[i]!==grassShootRefs[i-1])
+plant(grassTaxa[i],grassOff[3*i],grassOff[3*i+1],grassOff[3*i+2]);
+}
+const LAGOON_RARE_INTERVAL=42;
+const LAGOON_RARE_RULES={
+'coral-spawn':{chance:.14,duration:28,cooldown:3*LAGOON_GAME_DAY_SECONDS,seed:539},
+'ray-forage':{chance:.16,duration:36,cooldown:.45*LAGOON_GAME_DAY_SECONDS,seed:683}
+};
+const lagoonRareSchedule={nextAt:30,trial:0,cooldowns:{}};
+let lagoonRareEvent=null,lagoonSpawnMesh=null,lagoonSpawnTransform;
+const LAGOON_SPAWN_BUNDLES=72;
+function lagoonEncounterCalendar(day){
+const phase=2*Math.PI*day/.5175;
+return {month:1+(9+Math.floor(day/10))%12,moon:(day+4)%29.53,
+tide:(1+Math.cos(phase))*.5,rising:Math.sin(phase)<0,slack:Math.abs(Math.sin(phase))<.65};
+}
+function lagoonRareEligible(kind,conditions){
+const {calendar,night,adultCorals,availableRays,benthos}=conditions;
+if(kind==='coral-spawn')return night>.68&&calendar.month>=9&&calendar.month<=11&&
+calendar.moon>=2&&calendar.moon<=8&&calendar.slack&&adultCorals>=3;
+return night>.39&&calendar.tide>.55&&calendar.rising&&availableRays>=2&&benthos>=.48;
+}
+function rollLagoonRareEvent(schedule,t,conditions,draw){
+if(t<schedule.nextAt)return null;
+schedule.nextAt=t+LAGOON_RARE_INTERVAL;
+const trial=schedule.trial++;
+for(const [kind,rule] of Object.entries(LAGOON_RARE_RULES)){
+if(t<(schedule.cooldowns[kind]??0)||!lagoonRareEligible(kind,conditions))continue;
+if(draw(trial,rule.seed)>=rule.chance)continue;
+schedule.cooldowns[kind]=t+rule.cooldown;
+return kind;
+}
+return null;
+}
+function restoreLagoonRareSchedule(saved){
+if(!saved||!Number.isFinite(saved.nextAt)||!Number.isInteger(saved.trial)||saved.trial<0)return;
+lagoonRareSchedule.nextAt=saved.nextAt;
+lagoonRareSchedule.trial=saved.trial;
+for(const kind of Object.keys(LAGOON_RARE_RULES))
+if(Number.isFinite(saved.cooldowns?.[kind]))lagoonRareSchedule.cooldowns[kind]=saved.cooldowns[kind];
+}
+function lagoonAdultSpawningPatch(t){
+const adult=reefSeats.filter(s=>s.taxonId==='acropora-cytherea'&&t>=s.growthBirth+3&&s.width>.48);
+let largest=[];
+for(const reef of adult){
+const patch=adult.filter(s=>(s.x-reef.x)**2+(s.z-reef.z)**2<=20.25);
+if(patch.length>largest.length)largest=patch;
+}
+return largest.slice(0,8);
+}
+function lagoonRayForageSites(){
+const sites=[];
+for(const fish of visitors){
+if(fish.kind!=='ray'||fish.ecologyAbsent||!fish.g.visible||!Number.isFinite(fish.s))continue;
+const route=VISITOR_GAIT.ray.route;
+for(const lead of [1.5,2.4,3.8]){
+const [x,z]=route.point(fish.s+lead),depth=-sandStructuralH(x,z);
+if(depth<1.1||depth>4.5||grassReefBlocked(x,z))continue;
+sites.push({fish,x,z});break;
+}
+}
+return sites;
+}
+function drawLagoonSpawning(event,age){
+if(!lagoonSpawnMesh){
+const geometry=new THREE.SphereGeometry(1,6,4);
+const material=new THREE.MeshBasicMaterial({color:0xffaebf});
+lagoonSpawnMesh=new THREE.InstancedMesh(geometry,material,LAGOON_SPAWN_BUNDLES);
+lagoonSpawnTransform=new THREE.Object3D();
+lagoonSpawnMesh.name='acropora spawning bundles';
+lagoonSpawnMesh.frustumCulled=false;
+scene.add(lagoonSpawnMesh);
+}
+const {colonies,flows}=event;
+const limit=mobileResolution?42:LAGOON_SPAWN_BUNDLES;
+let count=0;
+for(let i=0;i<limit;i++){
+const source=i%colonies.length,c=colonies[source],flow=flows[source];
+const start=(i/limit)*14+hash2(i,39)*2,progress=age-start;
+if(progress<0||progress>13)continue;
+const angle=Math.PI*2*hash2(i,382),radius=.13+.33*hash2(i,5);
+const growth=smooth(0,.35,progress)*(1-smooth(9,13,progress));
+const y=Math.min(-.034,c.y+progress*(.074+.062*hash2(i,19)));
+lagoonSpawnTransform.position.set(c.x+Math.cos(angle)*radius+flow.vx*.48*progress,
+y,c.z+Math.sin(angle)*radius+flow.vz*.48*progress);
+lagoonSpawnTransform.scale.setScalar((.021+.025*hash2(i,6))*growth);
+lagoonSpawnTransform.updateMatrix();
+lagoonSpawnMesh.setMatrixAt(count++,lagoonSpawnTransform.matrix);
+}
+lagoonSpawnMesh.count=count;
+lagoonSpawnMesh.instanceMatrix.needsUpdate=true;
+return count>0;
+}
+function advanceLagoonRareEvent(t){
+const event=lagoonRareEvent,age=t-event.started;
+if(age>=LAGOON_RARE_RULES[event.kind].duration){
+if(lagoonSpawnMesh)lagoonSpawnMesh.count=0;
+for(const row of event.rays??[])row.fish.forageTarget=null;
+lagoonRareEvent=null;
+return;
+}
+let seen;
+if(event.kind==='coral-spawn'){
+seen=drawLagoonSpawning(event,age)&&event.colonies.some(p=>lagoonSurveyVisible(p,13));
+}else{
+for(const [i,row] of event.rays.entries()){
+const a=age*.31+i*Math.PI;
+row.fish.forageTarget=[row.x+1.05*Math.cos(a),row.z+.65*Math.sin(a)];
+}
+seen=age>3&&event.rays.some(({fish})=>fish.g.visible&&!fish.ecologyAbsent&&lagoonSurveyVisible(fish.pos,13));
+}
+if(seen&&!event.seen){
+event.seen=true;
+const spawning=event.kind==='coral-spawn';
+const name=spawning?'桌状轴孔珊瑚在夜里产卵':'粉红鞭尾魟在浅沙地觅食';
+observeLagoonSubject(spawning?'corals':'animals',spawning?'acropora-cytherea':'ray',name,event.kind);
+if(offshoreToastUntil<t&&!habitatGesture)wildlifeNotice(name);
+}
+}
+function updateLagoonRareEvents(t){
+if(compareMode)return;
+if(lagoonRareEvent){advanceLagoonRareEvent(t);return;}
+if(t<lagoonRareSchedule.nextAt)return;
+const calendar=lagoonEncounterCalendar(t/LAGOON_GAME_DAY_SECONDS);
+const adult=nightK>.68?lagoonAdultSpawningPatch(t):[];
+const rays=nightK>.39?lagoonRayForageSites():[];
+const kind=rollLagoonRareEvent(lagoonRareSchedule,t,{
+calendar,night:nightK,adultCorals:adult.length,availableRays:rays.length,benthos:reefResources.benthos
+},(trial,seed)=>hash2(trial+comparisonSeed,seed));
+if(!kind)return;
+startLagoonRareEvent(kind,t,adult,rays);
+}
+function startLagoonRareEvent(kind,t,adult,rays){
+const colonies=adult.map(s=>s.habitat);
+const flows=colonies.map(p=>lagoonEcologyFlow(p.x,p.z));
+lagoonRareEvent={kind,started:t,colonies,flows,rays,seen:false};
+lagoonWildlife.dirty=true;
 }
 function stageComparisonFish(){
 const goby=fishes.find(f=>f.sp.key==='shrimpgoby');
@@ -21183,7 +21740,7 @@ function initLagoonFieldGuide(){
 const byId=id=>document.getElementById(id);
 const modal=byId('field-guide'),categories=byId('guide-category'),entries=byId('guide-entry');
 const search=byId('guide-search'),detail=byId('guide-detail'),opener=byId('guide-open');
-const names={communities:'生态群落',seagrasses:'真海草',macroalgae:'大型海藻',corals:'造礁珊瑚',animals:'鱼与其他动物',resources:'食物与碎屑'};
+const names={communities:'生态群落',seagrasses:'真海草',macroalgae:'大型海藻',corals:'造礁珊瑚',animals:'鱼与其他动物',resources:'食物与碎屑',observations:'观察记录'};
 const bottom={sand:'沙与沉积物',rock:'岩礁',rubble:'碎石',water:'开放水层'};
 const coralForms={branch:'枝状',plate:'桌状',massive:'团块状',brain:'脑纹状',finger:'指状',encrusting:'覆被状'};
 let snapshot;
@@ -21195,11 +21752,29 @@ return el;
 }
 function option(select,value,label){const o=node('option',label,select);o.value=value;}
 for(const [key,value] of Object.entries(names))option(categories,key,value);
+function seenAgo(days){
+return days<.05?'刚刚':days<1?'今天':Math.floor(days)+' 天前';
+}
+function showObservation(record){
+node('p',(record.behavior?'观察到 '+record.count+' 次':'见到 '+record.count+' 次')+' · '+seenAgo(record.daysAgo),detail);
+if(!snapshot[record.category]?.some(row=>row.id===record.subject))return;
+const open=node('button','查看物种',detail);
+open.type='button';
+open.addEventListener('click',()=>{
+categories.value=record.category;search.value='';refreshOptions();
+entries.value=record.subject;renderDetail();
+});
+}
 function renderDetail(){
 detail.replaceChildren();
 const group=categories.value,record=snapshot[group].find(entry=>entry.id===entries.value);
-if(!record){node('p','这个类别里没有匹配的条目。',detail);return;}
+if(!record){
+node('p',group==='observations'&&!snapshot.observations.length?
+'游览时看见物种或特别行为，就会在这里留下记录。':'这个类别里没有匹配的条目。',detail);
+return;
+}
 node('h3',record.name,detail);
+if(group==='observations'){showObservation(record);return;}
 if(record.scientificName)node('small',record.scientificName+' · '+({species:'种',genus:'属'}[record.rank]||record.rank),detail);
 node('p',record.description,detail);
 const plant=group==='seagrasses'||group==='macroalgae',coral=group==='corals';
@@ -21234,13 +21809,17 @@ fact('现有约',population.count+' 只');
 fact('这里大约能养',population.capacity+' 只');
 fact('近期变化',population.trend);
 }else if(plant||coral||group==='animals')fact('场中数量',String(snapshot.counts[record.id]||0));
+const sightings=snapshot.observations.filter(row=>row.subject===record.id);
+for(const row of sightings.filter(r=>r.behavior))fact(row.name,seenAgo(row.daysAgo));
+const seen=sightings.find(row=>!row.behavior);
+if(seen)fact('最近见到',seenAgo(seen.daysAgo));
 const wildlife=group==='animals'?snapshot.wildlife[record.id]:null;
 if(wildlife){
 fact('来去习惯',wildlife.type);
 fact('怎样更容易见到',wildlife.hint);
-if(!wildlife.individuals.length)fact('最近见到','还没见过');
+if(!wildlife.individuals.length&&!seen)fact('最近见到','还没见过');
 for(const row of wildlife.individuals.slice(0,4)){
-const ago=row.daysAgo<.05?'刚刚':row.daysAgo<1?'今天':Math.floor(row.daysAgo)+' 天前';
+const ago=seenAgo(row.daysAgo);
 const home=row.settled?'已定居':wildlife.type==='常驻'?'来访':'';
 fact(row.name, [ago,row.stage,home].filter(Boolean).join(' · '));
 }
@@ -21313,6 +21892,7 @@ const settings={preset:'auto',invertX:false,invertY:false,dreamGlow:false,bindin
 if(['mouse','touch'].includes(saved?.preset))settings.preset=saved.preset;
 settings.musicEnabled=saved?.musicEnabled!==false;
 settings.sunShafts=saved?.sunShafts!==false;
+settings.weatherChanges=saved?.weatherChanges!==false;
 for(const name of ['invertX','invertY','dreamGlow'])settings[name]=saved?.[name]===true;
 for(const [name,{min,max,initial}] of Object.entries(inputOptions)){
 settings[name]=Number.isFinite(saved?.[name])?clamp(saved[name],min,max):initial;
@@ -21707,6 +22287,65 @@ const yaw=stickValue(axes[2]),pitch=stickValue(axes[3]);
 if(yaw||pitch)orientCamera(viewYaw+yaw*2.2*dt,viewPitch-pitch*1.6*dt);
 stepInputMovement(strafe,forward,heldInputAction('boost'),dt);
 return Boolean(strafe||forward||Math.hypot(strafeRate,forwardRate)>.05);
+}
+const weatherSimulation=makeLagoonWeather({...weatherParams,enabled:inputSettings.weatherChanges});
+let lagoonWeatherState;
+function updateLagoonWeather(t){
+const state=weatherSimulation.update(t,timeOfDay,inputSettings.weatherChanges);
+const u=cloudShadowUniforms;
+u.uCloudLayer.value.set(state.base,state.thickness,.74-state.coverage*.64,state.sheet);
+u.uCloudDrift.value.set(state.driftX%weatherTileMetres,state.driftZ%weatherTileMetres);
+u.uCloudStorm.value.set(state.stormX,state.stormZ,state.tower*.48+state.wet*.52);
+u.uWeatherSky.value.y=state.shade;
+u.uWeatherRain.value=state.wet;
+fogAbove.near=state.fogNear;fogAbove.far=state.fogFar;
+lagoonWeatherState=state;
+}
+updateLagoonWeather(timeU.value);
+Object.defineProperty(window,'lagoonWeather',{get:()=>Object.freeze({...lagoonWeatherState})});
+const weatherRainPhone=148,weatherRainDesktop=420;
+const weatherRainFog=new THREE.Color(.36,.43,.50);
+let weatherRainLines;
+function weatherRainAt(x,z,state){
+const u=(x-state.stormX)/weatherStormRadii[0],v=(z-state.stormZ)/weatherStormRadii[1];
+return state.wet*(1-weatherEase((u*u+v*v-.04)/.96));
+}
+function makeWeatherRain(){
+const count=mobileResolution?weatherRainPhone:weatherRainDesktop;
+const positions=new Float32Array(count*6);
+const offsets=new Float32Array(count*3);
+const random=weatherRandom(weatherParams.seed^0xad2217);
+for(let i=0;i<offsets.length;i++)offsets[i]=random();
+const geometry=new THREE.BufferGeometry();
+geometry.setAttribute('position',new THREE.BufferAttribute(positions,3).setUsage(THREE.DynamicDrawUsage));
+const material=new THREE.LineBasicMaterial({color:0xc9dcec,transparent:true,opacity:0,depthWrite:false});
+const mesh=new THREE.LineSegments(geometry,material);
+mesh.frustumCulled=false;mesh.renderOrder=3;scene.add(mesh);
+return {mesh,positions,offsets};
+}
+function updateWeatherRain(t,state){
+const {x,y,z}=camera.position;
+const rain=cloudShadowUniforms.uWeatherRainLocal.value=weatherRainAt(x,z,state);
+if(rain<.008||y<=.035){
+if(weatherRainLines)weatherRainLines.mesh.visible=false;
+return;
+}
+weatherRainLines??=makeWeatherRain();
+const {mesh,positions,offsets}=weatherRainLines;
+mesh.visible=true;mesh.material.opacity=rain*(.32-.21*nightK);
+const wrap=value=>value-Math.floor(value);
+for(let i=0;i<offsets.length;i+=3){
+const px=x+(wrap(offsets[i]+(state.windX*t-x)/14)-.5)*14;
+const pz=z+(wrap(offsets[i+1]+(state.windZ*t-z)/14)-.5)*14;
+const py=Math.max(0,y-3)+wrap(offsets[i+2]-(t*.81+Math.max(0,y-3)/9))*9;
+const end=Math.min(.29,py);
+const k=2*i;
+positions[k]=px;positions[k+1]=py;positions[k+2]=pz;
+positions[k+3]=px+state.windX*end*.11;
+positions[k+4]=py-end;
+positions[k+5]=pz+state.windZ*end*.11;
+}
+mesh.geometry.attributes.position.needsUpdate=true;
 }
 const GLOW_HAND_PARCELS=24,GLOW_WAKE_PARCELS=12;
 const GLOW_PARCELS=GLOW_HAND_PARCELS+GLOW_WAKE_PARCELS;
@@ -22863,6 +23502,7 @@ function advanceLagoon(dt){
 lagoonSand.flush();
 timeU.value+=dt;
 const t=timeU.value;
+updateLagoonWeather(t);
 if(lagoonToys.length||toySplashes.length)updateLagoonToys(dt,t);
 simStep();advanceSurf(dt,t);refreshLiveReefFoundation(t);
 waterUniforms.uRipple.value=rippleTex;
@@ -22882,6 +23522,7 @@ updateChromisSchool(t);
 const shadowRay=updateFishShadows(t,dt);
 if(shadowRay)updateReefContactSpots(...shadowRay,t);
 updateNightFishGlow();updateOffshore(dt,t);updateWildlifeNotice(t);
+surveyLagoonObservations(t);updateLagoonRareEvents(t);
 updateDiveEnv(dt,t);
 advanceLagoonGlow(dt);
 if(detailedAnemones)advanceLagoonAnemones(dt,t);
