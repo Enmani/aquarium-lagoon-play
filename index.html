@@ -346,6 +346,10 @@ body.quiet #settings-open{top:calc(env(safe-area-inset-top,0px) + 12px);left:106
       <span>梦幻荧光 <small id="dream-glow-help">夜里让海草和海葵泛起微光。现实中，大多数海草和海葵不会自己发光。</small></span>
       <input type="checkbox" role="switch" aria-label="梦幻荧光" aria-describedby="dream-glow-help" data-option="dreamGlow">
     </label>
+    <label class="input-toggle">
+      <span>水下光柱 <small id="sun-shafts-help">开启后可能降低帧率。</small></span>
+      <input type="checkbox" role="switch" aria-label="水下光柱" aria-describedby="sun-shafts-help" data-option="sunShafts">
+    </label>
     <p id="input-gamepad" hidden></p>
     <section aria-labelledby="music-title">
       <h3 id="music-title">声音</h3>
@@ -5631,7 +5635,7 @@ THREE = {...THREE, ShaderMaterial:LagoonNodeMaterial, WebGLRenderTarget:THREE.Re
 installLagoonStandardOptics(renderer);
 }
 function createLagoonNodeBindings(inputs){
-const targetUV = new Set(['uLagoonSunSurface','uLagoonSunAtlas','uMirror','uBehind','uPrior','uPlankton','uRipple']);
+const targetUV = new Set(['uLagoonSunSurface','uLagoonSunAtlas','uMirror','uBehind','uPrior','uPlankton','uRipple','uRayImage','uRayDepth']);
 const {uniformTexture, uniform, uniformArray, varyingProperty, select} = THREE.TSL;
 const empty = new THREE.DataTexture(new Uint8Array(4),1,1);
 empty.needsUpdate = true;
@@ -5647,7 +5651,7 @@ const read=uniformTexture(current());
 const update=node=>node.onReference(()=>read).onRenderUpdate(current);
 const flip = uniform(false).onRenderUpdate(() => {
 const map = value();
-return targetUV.has(name) && Boolean(map?.isRenderTargetTexture || map?.isFramebufferTexture);
+return targetUV.has(name) && Boolean(map?.isRenderTargetTexture || map?.isFramebufferTexture || map?.isDepthTexture);
 });
 node = {
 sample: uv => update(read.sample(select(flip,uv.flipY(),uv))),
@@ -8412,7 +8416,103 @@ return gl_Position;
 } );
 return shade();
 }
+function lagoonRaysVertex(bindings,shared){
+const {positionGeometry,uv,vec4}=THREE.TSL;
+bindings.varying('vUV','vec2').assign(uv());
+return vec4(positionGeometry.xy,0,1);
+}
+function lagoonRaySandNode(bindings){
+const {vec2}=THREE.TSL;
+const bed=bindings.uniform('uRayBed','texture');
+return p=>bed.sample(vec2(p).div(SUN_BED_SPAN).add(.5)).g.mul(-28).add(3);
+}
+function lagoonRaySourceNode(bindings,shared){
+const {Fn,clamp,exp,float,max,min,mix,smoothstep,vec3}=THREE.TSL;
+const sun=bindings.uniform('uSun','vec3'),time=bindings.uniform('uTime','float');
+const night=bindings.uniform('uNight','float');
+const sand=lagoonRaySandNode(bindings);
+return Fn(([point,distance,down])=>{
+const column=smoothstep(.22,.80,point.y.sub(sand(point.xz))).toVar();
+const focusPoint=point.add(down.mul(point.y.add(.78).mul(column).div(max(.2,down.y.negate()))));
+const focused=float(clamp(shared.lagoonProjectedSun(focusPoint,sun,time).g.sub(column.mul(.06)),0,3)).toVar();
+const ridge=mix(1,min(2.4,focused.add(.45)).mul(smoothstep(.035,.26,point.y.negate())),column);
+const incoming=shared.lagoonTransmittance(point.y.negate().mul(.68).div(max(.2,down.y.negate())));
+const outgoing=exp(vec3(...lagoonRayViewAbsorption).mul(distance.negate()));
+return focused.mul(ridge).mul(shared.lagoonCloudLight(point,sun,time,night)).mul(incoming).mul(outgoing);
+},{point:'vec3',distance:'float',down:'vec3',return:'vec3'});
+}
+function lagoonRaysFragment(bindings,shared,mobile=false){
+const {Break,If,Loop,dot,exp,float,fract,int,length,max,min,refract,smoothstep,sqrt,vec2,vec3,vec4}=THREE.TSL;
+const uv=bindings.varying('vUV','vec2');
+const eye=bindings.uniform('uRayEye','vec3');
+const forward=bindings.uniform('uRayForward','vec3');
+const right=bindings.uniform('uRayRight','vec3'),up=bindings.uniform('uRayUp','vec3');
+const size=bindings.uniform('uRaySize','vec2');
+const steps=bindings.uniform('uRaySteps','float'),weight=bindings.uniform('uRayWeight','float');
+const sun=bindings.uniform('uSun','vec3'),ior=bindings.uniform('uLagoonSunIOR','float');
+const source=lagoonRaySourceNode(bindings,shared);
+const bed=mobile?lagoonRaySandNode(bindings):null;
+const xy=uv.mul(2).sub(1);
+const view=forward.add(xy.x.mul(right),xy.y.mul(up)).toVar();
+const viewLength=length(view).toVar();
+const ray=view.div(viewLength).toVar();
+const limit=float(lagoonRayReach).toVar();
+if(!mobile){
+const planes=bindings.uniform('uRayPlanes','vec2');
+const depth=bindings.uniform('uRayDepth','texture').sample(uv).r;
+const viewDepth=planes.x.mul(planes.y).div(planes.y.sub(depth.mul(planes.y.sub(planes.x))));
+limit.assign(min(limit,viewDepth.mul(viewLength)));
+}
+If(ray.y.greaterThan(0),()=>limit.assign(min(limit,eye.y.negate().div(ray.y))));
+const down=refract(sun.negate(),vec3(0,1,0),ior.reciprocal()).toVar();
+const g=lagoonRayAsymmetry;
+const k=float(1+g*g).sub(dot(ray.negate(),down).mul(2*g)).toVar();
+const hg=float(1-g*g).div(k.mul(sqrt(k))).toVar();
+const phase=float(.33).add(hg.mul(.85).div(hg.mul(.38).add(1)));
+const stride=limit.div(steps).toVar();
+const pixel=uv.mul(size).floor();
+const jitter=fract(fract(dot(pixel,vec2(.06711056,.00583715))).mul(52.9829189))
+.mul(mobile?.14:.32).add(mobile?.43:.34);
+const sum=vec3(0).toVar();
+Loop(int(steps),({i})=>{
+const distance=float(i).add(jitter).mul(stride).toVar();
+const point=eye.add(ray.mul(distance)).toVar();
+if(mobile){
+const sand=bed(point.xz);
+const reefUV=point.xz.add(vec2(30,14)).div(vec2(60,50));
+const reef=bindings.uniform('uReefContactMap','texture').sample(reefUV).ba;
+const reefTop=dot(reef,vec2(65280,255)).mul(8.5/65535).sub(8);
+const clearance=point.y.sub(max(sand,reefTop)).toVar();
+If(clearance.lessThanEqual(0),()=>Break());
+sum.addAssign(source(point,distance,down).mul(smoothstep(0,.17,clearance)));
+}else{
+sum.addAssign(source(point,distance,down));
+}
+});
+const ridge=smoothstep(...lagoonRayRidge,sum.g.div(steps));
+const light=sum.mul(stride,ridge,phase,weight,vec3(...lagoonRayScatter));
+return vec4(exp(light.div(-lagoonRayCeiling)).oneMinus().mul(lagoonRayCeiling),1);
+}
+function lagoonRayCompositeFragment(bindings){
+const {vec4}=THREE.TSL;
+return vec4(bindings.uniform('uRayImage','texture').sample(bindings.varying('vUV','vec2')).rgb,1);
+}
+function lagoonRayFilterFragment(bindings){
+const {vec2,vec4}=THREE.TSL;
+const uv=bindings.varying('vUV','vec2');
+const image=bindings.uniform('uRayImage','texture');
+const d=bindings.uniform('uRaySize','vec2').reciprocal().mul(.5);
+const e=vec2(d.x,d.y.negate());
+const light=image.sample(uv.add(d)).rgb.add(image.sample(uv.sub(d)).rgb,
+image.sample(uv.add(e)).rgb,image.sample(uv.sub(e)).rgb);
+return vec4(light.mul(.25),1);
+}
+const lagoonRayLibraries=[lagoonSunBoundsNodes,lagoonProjectedSunNodes,lagoonWaterColumnNodes,lagoonCloudNodes];
 const lagoonNodeGraphs = {
+rays: [lagoonRaysVertex, lagoonRaysFragment, lagoonRayLibraries],
+raysMobile: [lagoonRaysVertex, (bindings,shared)=>lagoonRaysFragment(bindings,shared,true), lagoonRayLibraries],
+rayFilter: [lagoonRaysVertex, lagoonRayFilterFragment, []],
+rayComposite: [lagoonRaysVertex, lagoonRayCompositeFragment, []],
 sky: [lagoonSkyVertexNodes, lagoonSkyFragmentNodes, [lagoonOceanRegionNodes, lagoonOceanNodes, lagoonGalaxyNodes, lagoonMainlandNodes, lagoonGroundNodes, lagoonDistanceNodes]],
 sand: [lagoonSandVertexNodes, lagoonSandFragmentNodes, [lagoonNoiseNodes, lagoonSandDetailNodes, lagoonSurfClockNodes, lagoonSwashMotionNodes, lagoonSwashNodes, lagoonSunBoundsNodes, lagoonProjectedSunNodes, lagoonPlanktonFlowNodes, lagoonPlanktonDomainNodes, lagoonPlanktonOpticsNodes, lagoonWaveNodes, lagoonWaterColumnNodes, lagoonHeightNodes, lagoonReefContactNodes, lagoonOceanRegionNodes, lagoonOceanNodes, lagoonMainlandNodes, lagoonGroundNodes, lagoonCloudNodes, lagoonCurrentNodes, lagoonDistanceNodes]],
 day: [lagoonDayVertexNodes, lagoonDayFragmentNodes, [lagoonSpectrumNodes, lagoonNoiseNodes, lagoonSurfClockNodes, lagoonSwashMotionNodes, lagoonCurrentNodes, lagoonSwellNodes, lagoonOceanRegionNodes, lagoonHeightNodes, lagoonRippleNodes, lagoonCloudNodes, lagoonWaveNodes]],
@@ -20534,6 +20634,7 @@ function normalizeInputSettings(saved){
 const settings={preset:'auto',invertX:false,invertY:false,dreamGlow:false,bindings:{}};
 if(['mouse','touch'].includes(saved?.preset))settings.preset=saved.preset;
 settings.musicEnabled=saved?.musicEnabled!==false;
+settings.sunShafts=saved?.sunShafts!==false;
 for(const name of ['invertX','invertY','dreamGlow'])settings[name]=saved?.[name]===true;
 for(const [name,{min,max,initial}] of Object.entries(inputOptions)){
 settings[name]=Number.isFinite(saved?.[name])?clamp(saved[name],min,max):initial;
@@ -21789,6 +21890,219 @@ addEventListener('pagehide',()=>{
 terrainBrush.finish();
 if(terrainNeedsSave)writeLagoonTerrain();
 });
+const lagoonRayTiers=[
+{scale:0,cap:0,steps:0},
+{scale:.25,cap:300,steps:16},
+{scale:.5,cap:720,steps:32},
+];
+const lagoonMobileRays={scale:.25,cap:208,steps:8,mobile:true};
+const lagoonRayReach=9;
+const lagoonRayScatter=[.66,.77,.73];
+const lagoonRayViewAbsorption=[.177,.081,.045];
+const lagoonRayAsymmetry=.65,lagoonRayCeiling=.62;
+const lagoonRayRidge=[.075,.22];
+function lagoonRayQuality(tier,mobile){
+return mobile?lagoonMobileRays:lagoonRayTiers[tier];
+}
+function lagoonRayWeight(y,night,sunY,ready){
+return smooth(0,.32,-y)*(1-smooth(.70,1,night))*smooth(.08,.30,sunY)*ready;
+}
+const GLSL_LAGOON_RAY_SOURCE=`
+uniform sampler2D uRayBed;
+float lagoonRaySand(vec2 p){
+  return 3.-28.*texture2D(uRayBed,p/${SUN_BED_SPAN.toFixed(1)}+.5).g;
+}
+vec3 lagoonRaySource(vec3 point,float distance,vec3 down){
+  float height=point.y-lagoonRaySand(point.xz);
+  float column=smoothstep(.22,.80,height);
+  // Carry the shallow focal ridge along its refracted ray and return to the
+  // local projection before it reaches the sand.
+  vec3 focusPoint=point+down*((.78+point.y)*column/max(.2,-down.y));
+  float focused=clamp(lagoonProjectedSun(focusPoint,uSun,uTime).g-.06*column,0.,3.);
+  focused*=mix(1.,min(2.4,.45+focused)*smoothstep(.035,.26,-point.y),column);
+  vec3 incoming=lagoonTransmittance(-point.y*.68/max(.2,-down.y));
+  vec3 outgoing=exp(-vec3(${lagoonRayViewAbsorption.join(',')})*distance);
+  return focused*lagoonCloudLight(point,uSun,uTime,uNight)*incoming*outgoing;
+}`;
+const GLSL_LAGOON_RAY_BOTTOM=`
+uniform sampler2D uReefContactMap;
+float lagoonRayBottom(vec2 p){
+  float sand=lagoonRaySand(p);
+  vec2 reef=texture2D(uReefContactMap,(p+vec2(30.,14.))/vec2(60.,50.)).ba;
+  return max(sand,dot(reef,vec2(65280.,255.))*(8.5/65535.)-8.);
+}`;
+function makeLagoonRayPass(){
+const targetOptions={depthBuffer:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter};
+const rays=new THREE.WebGLRenderTarget(1,1,targetOptions);
+const filteredRays=new THREE.WebGLRenderTarget(1,1,targetOptions);
+const occluders=new THREE.WebGLRenderTarget(1,1,{
+depthTexture:new THREE.DepthTexture(1,1), generateMipmaps:false
+});
+const depthMaterial=new THREE.MeshBasicMaterial({colorWrite:false,side:THREE.DoubleSide,toneMapped:false});
+const inputs={
+...lagoonProjectedSunUniforms,...cloudShadowUniforms,
+uLagoonReflectionPass:lagoonReflectionPass,uTime:timeU,uNight:lagoonNightU,uSun:lagoonSunU,
+uRayBed:{value:projectedSunBed},uReefContactMap:reefContactUniforms.uReefContactMap,
+uRayDepth:{value:occluders.depthTexture},uRayImage:{value:rays.texture},
+uRayEye:{value:new V3()},uRayForward:{value:new V3()},uRayRight:{value:new V3()},uRayUp:{value:new V3()},
+uRayPlanes:{value:new THREE.Vector2()},uRaySize:{value:new THREE.Vector2()},
+uRaySteps:{value:0},uRayWeight:{value:0}
+};
+const shared={depthTest:false,depthWrite:false,toneMapped:false};
+const blend={transparent:true,blending:THREE.CustomBlending,blendSrc:THREE.OneFactor,
+blendDst:THREE.OneMinusSrcColorFactor,blendSrcAlpha:THREE.ZeroFactor,blendDstAlpha:THREE.OneFactor};
+const vertex=`varying vec2 vUV;
+    void main(){vUV=uv;gl_Position=vec4(position.xy,0.,1.);}`;
+function material(kind,fragment,options){
+return new THREE.ShaderMaterial({uniforms:inputs,vertexShader:vertex,fragmentShader:fragment,...shared,...options},kind);
+}
+const makeMarch=mobile=>material(mobile?'raysMobile':'rays',`
+    varying vec2 vUV;
+    uniform sampler2D uRayDepth;
+    uniform vec3 uRayEye,uRayForward,uRayRight,uRayUp,uSun;
+    uniform vec2 uRayPlanes,uRaySize;
+    uniform float uRaySteps,uRayWeight,uTime,uNight;
+    ${GLSL_LAGOON_PROJECTED_SUN}
+    ${GLSL_LAGOON_CLOUDS}
+    ${GLSL_LAGOON_OPTICS}
+    ${GLSL_LAGOON_RAY_SOURCE}
+    ${mobile?GLSL_LAGOON_RAY_BOTTOM:''}
+    void main(){
+      vec2 xy=vUV*2.-1.;
+      vec3 view=uRayForward+xy.x*uRayRight+xy.y*uRayUp;
+      float viewLength=length(view);
+      vec3 ray=view/viewLength;
+      float limit=${lagoonRayReach.toFixed(1)};
+      ${mobile?'':`float depth=texture2D(uRayDepth,vUV).r;
+float near=uRayPlanes.x,far=uRayPlanes.y;
+limit=min(limit,near*far/(far-depth*(far-near))*viewLength);`}
+      if(ray.y>0.)limit=min(limit,-uRayEye.y/ray.y);
+      vec3 down=refract(-uSun,vec3(0.,1.,0.),1./uLagoonSunIOR);
+      // Henyey–Greenstein, with a display shoulder for the forward peak.
+      const float g=${lagoonRayAsymmetry};
+      float k=1.+g*g-2.*g*dot(-ray,down);
+      float hg=(1.-g*g)/(k*sqrt(k));
+      float phase=.33+.85*hg/(1.+.38*hg);
+      float stride=limit/uRaySteps;
+      // Stable screen-space stratification softens the regular slice bands.
+      vec2 pixel=floor(vUV*uRaySize);
+      float jitter=${mobile?'.43+.14':'.34+.32'}*fract(52.9829189*fract(dot(pixel,vec2(.06711056,.00583715))));
+      vec3 sum=vec3(0.);
+      for(float i=0.;i<uRaySteps;i++){
+        float distance=(i+jitter)*stride;
+        vec3 point=uRayEye+ray*distance;
+        ${mobile?`float clearance=point.y-lagoonRayBottom(point.xz);
+if(clearance<=0.)break;
+sum+=smoothstep(0.,.17,clearance)*lagoonRaySource(point,distance,down);`
+        :`sum+=lagoonRaySource(point,distance,down);`}
+      }
+      float ridge=smoothstep(${lagoonRayRidge.join(',')},sum.g/uRaySteps);
+      vec3 light=sum*stride*ridge*phase*uRayWeight*vec3(${lagoonRayScatter.join(',')});
+      gl_FragColor=vec4(${lagoonRayCeiling}*(1.-exp(-light/${lagoonRayCeiling})),1.);
+    }`);
+const march=makeMarch(false),mobileMarch=makeMarch(true);
+const filterPass=material('rayFilter',`
+    varying vec2 vUV;
+    uniform sampler2D uRayImage;
+    uniform vec2 uRaySize;
+    void main(){
+      vec2 d=.5/uRaySize,e=vec2(d.x,-d.y);
+      vec3 light=texture2D(uRayImage,vUV+d).rgb+texture2D(uRayImage,vUV-d).rgb
+        +texture2D(uRayImage,vUV+e).rgb+texture2D(uRayImage,vUV-e).rgb;
+      gl_FragColor=vec4(.25*light,1.);
+    }
+  `);
+const blendPass=material('rayComposite',`
+    varying vec2 vUV;
+    uniform sampler2D uRayImage;
+    void main(){gl_FragColor=vec4(texture2D(uRayImage,vUV).rgb,1.);}
+  `,blend);
+const world=new THREE.Scene(),quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),march);
+quad.frustumCulled=false;
+world.add(quad);
+const camera2d=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+const depthEye=new THREE.PerspectiveCamera();
+const size=new THREE.Vector2();
+const skip=new Set([skyMesh,waterSurface,daySurface,nightSurface]);
+function renderDepth(eye){
+const hidden=[];
+scene.traverseVisible(object=>{
+if(skip.has(object)||object.isMesh&&object.material.transparent
+||object.isPoints||object.isSprite||object.isLine)hidden.push(object);
+});
+const background=scene.background,override=scene.overrideMaterial,shadows=renderer.shadowMap.enabled;
+hidden.forEach(object=>{object.visible=false;});
+scene.background=null;
+scene.overrideMaterial=depthMaterial;
+renderer.shadowMap.enabled=false;
+try{
+renderer.setRenderTarget(occluders);
+renderer.render(scene,eye);
+}finally{
+renderer.shadowMap.enabled=shadows;
+scene.overrideMaterial=override;
+scene.background=background;
+hidden.forEach(object=>{object.visible=true;});
+}
+}
+return function drawRays(eye,quality,weight){
+const {scale,cap,steps,mobile}=quality;
+renderer.getDrawingBufferSize(size);
+const factor=Math.min(scale,cap/Math.max(size.x,size.y));
+const width=Math.max(1,Math.round(size.x*factor)),height=Math.max(1,Math.round(size.y*factor));
+rays.setSize(width,height);
+eye.updateMatrixWorld();
+eye.getWorldPosition(inputs.uRayEye.value);
+eye.getWorldDirection(inputs.uRayForward.value);
+const projection=eye.projectionMatrix.elements;
+inputs.uRayRight.value.setFromMatrixColumn(eye.matrixWorld,0).multiplyScalar(1/projection[0]);
+inputs.uRayUp.value.setFromMatrixColumn(eye.matrixWorld,1).multiplyScalar(1/projection[5]);
+inputs.uRaySize.value.set(width,height);
+inputs.uRaySteps.value=steps;
+inputs.uRayWeight.value=weight;
+const target=renderer.getRenderTarget(),autoClear=renderer.autoClear,output=renderer.outputColorSpace;
+try{
+renderer.autoClear=true;
+if(!mobile){
+occluders.setSize(width,height);
+depthEye.copy(eye,false);
+depthEye.far=lagoonRayReach;
+depthEye.updateProjectionMatrix();
+inputs.uRayPlanes.value.set(depthEye.near,depthEye.far);
+renderDepth(depthEye);
+}
+renderer.setRenderTarget(rays);
+quad.material=mobile?mobileMarch:march;
+renderer.render(world,camera2d);
+inputs.uRayImage.value=rays.texture;
+filteredRays.setSize(width,height);
+renderer.setRenderTarget(filteredRays);
+quad.material=filterPass;
+renderer.render(world,camera2d);
+inputs.uRayImage.value=filteredRays.texture;
+renderer.setRenderTarget(target);
+renderer.autoClear=false;
+quad.material=blendPass;
+if(mobile&&renderer.backend?.isWebGLBackend&&target===null)
+renderer.outputColorSpace=THREE.ColorManagement.workingColorSpace;
+renderer.render(world,camera2d);
+}finally{
+renderer.outputColorSpace=output;
+renderer.setRenderTarget(target);
+renderer.autoClear=autoClear;
+}
+};
+}
+let lagoonRayPass;
+function renderLagoonGodRays(eye=camera){
+if(!inputSettings.sunShafts)return;
+const quality=lagoonRayQuality(glowTier,mobileResolution);
+const {uSandFocus,uLagoonSunReady}=lagoonProjectedSunUniforms;
+const weight=lagoonRayWeight(eye.position.y,lagoonNightU.value,SUN_DIR.y,uLagoonSunReady.value);
+if(!quality.steps||weight<=0||uSandFocus.value<=0)return;
+lagoonRayPass??=makeLagoonRayPass();
+lagoonRayPass(eye,quality,weight);
+}
 let lagoonMusic=null;
 function prepareLagoonSoundtrack(){
 return prepareLagoonAudio().then(()=>{
@@ -21909,6 +22223,7 @@ hidden.forEach(object=>{object.visible=false;});
 try{
 renderLagoonMirror(timeU.value,mirrorHidden);
 renderer.render(scene,camera);
+renderLagoonGodRays();
 }finally{
 hidden.forEach(object=>{object.visible=true;});
 restoreReefSwimmers();
@@ -21957,6 +22272,7 @@ renderer.render(scene,eye);
 eye.lookAt(3,-1.1,-15);
 renderLagoonMirror(timeU.value,mirrorHidden,eye);
 renderer.render(scene,eye);
+renderLagoonGodRays(eye);
 }finally{
 camera.position.y=y;
 uwFactor=water;
