@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>泻湖水族馆 | v39.8</title>
-<meta name="lagoon-release" content="v39.8">
+<title>泻湖水族馆 | v39.9</title>
+<meta name="lagoon-release" content="v39.9">
 <style>
 :root{
   --glass-bg:rgba(249,253,252,.66);
@@ -12433,14 +12433,30 @@ substrateB[k*4+3]=sample.wet?255:0;
 }
 return {version:lagoonWorldFrame.version,x0,z0,spacing,side,bed,substrateA,substrateB};
 }
+const lagoonWaveParameters=Object.freeze({
+gravity:9.81,           // m/s², gravity near the Earth's surface
+density:1025,           // kg/m³, representative seawater
+breakerRatio:.78,       // Hmax/h, depth-limited shallow-water breaking
+sandDrag:.004,          // dimensionless, tau=rho Cf |u|u; sand, ADR § measured transect
+spectralBedLoss:.038,   // m²/s³, JONSWAP swell dissipation on sandy beds
+boundLag:.65,           // rad, initial two-harmonic closure tested in the three-depth flume
+boundLimit:.25          // a2/a1; monotone Stokes two-harmonic crest limit at zero lag
+});
+const lagoonWaveNumerics=Object.freeze({
+actionStep:.5,          // simulation seconds between coarse action updates
+envelopeInterval:8,     // seconds between envelope comparisons and across a transition
+minCarrierHeight:.0005, // m, retain the bin inventory below the synthesis cutoff
+envelopeTolerance:.0007,// m RMS amplitude change before refreshing the chart
+partialCells:4,fullCells:8 // samples per wavelength for coherent grid/spectrum handoff
+});
 function lagoonWaveBand(period, height, dirX, dirZ, phase = 0) {
 const omega = 2 * Math.PI / period;
 const length = Math.hypot(dirX, dirZ);
 return {omega, height, dirX:dirX/length, dirZ:dirZ/length, phase};
 }
 function lagoonWaveMedium(depth, band) {
-const g = 9.81, deepK = band.omega ** 2 / g;
-if (depth <= 0) return {speed:0, k:0, height:0, lostVariance:0};
+const g = lagoonWaveParameters.gravity, deepK = band.omega ** 2 / g;
+if (depth <= 0) return {speed:0, group:0, k:0, height:0, lostVariance:0};
 let k = Math.max(deepK, Math.sqrt(deepK / depth));
 for (let i=0; i<5; i++) {
 const kd = k * depth, t = Math.tanh(kd);
@@ -12449,32 +12465,37 @@ k -= (k*t - deepK) / (t + kd*(1-t*t));
 const speed = band.omega / k, twiceKD = 2*k*depth;
 const group = .5*speed*(1 + (twiceKD < 50 ? twiceKD/Math.sinh(twiceKD) : 0));
 const shoaled = band.height * Math.sqrt((g/(2*band.omega))/group);
-const height = Math.min(shoaled, .78*depth);
-return {speed, k, height, lostVariance:(shoaled**2-height**2)/8};
+const height = Math.min(shoaled, lagoonWaveParameters.breakerRatio*depth);
+return {speed, group, k, height, lostVariance:(shoaled**2-height**2)/8};
 }
 function lagoonBreakerSimilarity(slope,band){
-const wavelength=2*Math.PI*9.81/(band.omega*band.omega);
+const wavelength=2*Math.PI*lagoonWaveParameters.gravity/(band.omega*band.omega);
 return Math.abs(slope)/Math.sqrt(band.height/wavelength);
 }
-function lagoonWaveArrival(bed, nx, nz, spacing, band, x0=0, z0=0, upstream, zSpacing=spacing) {
+function lagoonWaveArrival(bed, nx, nz, spacing, band, x0=0, z0=0, upstream, zSpacing=spacing, ensemble, drag=0) {
 const time = new Float64Array(nx*nz).fill(Infinity);
 const delay = new Float64Array(nx*nz);
 const amplitude = new Float64Array(nx*nz), loss = new Float64Array(nx*nz);
 const power=new Float32Array(nx*nz),similarity=new Float32Array(nx*nz);
+const group=new Float32Array(nx*nz),bound=new Float32Array(nx*nz);
 const inletEnergy = new Float64Array(nx*nz).fill(-1);
 const sourceX = band.dirX > 0 ? 0 : nx-1, sourceZ = band.dirZ > 0 ? 0 : nz-1;
 for (let z=0; z<nz; z++) for (let x=0; x<nx; x++) {
 const i = x+nx*z, medium = lagoonWaveMedium(-bed[i], band);
 if (!medium.speed) continue;
 delay[i] = spacing/medium.speed;
-amplitude[i] = medium.height/2;
-loss[i] = medium.lostVariance;
+const scale=band.scaleAt?.(x0+x*spacing,z0+z*zSpacing)??1;
+const free=scale**2*(medium.height**2/8+medium.lostVariance);
+const cap=ensemble?free*ensemble[i]:Math.min(free,(lagoonWaveParameters.breakerRatio*bed[i])**2/8);
+amplitude[i]=Math.sqrt(2*cap);
+loss[i]=free-cap;
+group[i]=medium.group;
 if (upstream ? x===0 || z===0 || x===nx-1 || z===nz-1 :
 (band.dirX && x===sourceX) || (band.dirZ && z===sourceZ)) {
 const px=x0+spacing*x,pz=z0+zSpacing*z;
 const seed=upstream?.(px,pz);
 if(upstream && !seed)continue;
-time[i] = seed ? seed.time : (px*band.dirX+pz*band.dirZ)*band.omega/9.81;
+time[i] = seed ? seed.time : (px*band.dirX+pz*band.dirZ)*band.omega/lagoonWaveParameters.gravity;
 inletEnergy[i] = seed ? seed.remaining : 1;
 }
 }
@@ -12504,6 +12525,17 @@ changed = true;
 }
 }
 const remaining = new Float64Array(nx*nz);
+const faceX=new Float32Array(nx*nz),faceZ=new Float32Array(nx*nz);
+const friction=new Float32Array(nx*nz);
+function face(i,j,step){
+if(!delay[i]||!delay[j]||!Number.isFinite(time[i])||!Number.isFinite(time[j]))return 0;
+return Math.max(-1,Math.min(1,(time[j]-time[i])*2*spacing/(step*(delay[i]+delay[j]))));
+}
+for(let i=0;i<bed.length;i++){
+if(i%nx<nx-1)faceX[i]=face(i,i+1,spacing);
+if(i+nx<bed.length)faceZ[i]=face(i,i+nx,zSpacing);
+}
+const flux=new Float64Array(nx*nz);
 const order = Uint32Array.from(time, (_,i)=>i).sort((a,b)=>time[a]-time[b]);
 for (const i of order) {
 if (!Number.isFinite(time[i])) {
@@ -12514,21 +12546,36 @@ const x=i%nx, z=Math.floor(i/nx);
 const vx=x>0 && (x===nx-1 || time[i-1]<time[i+1]) ? i-1 : x<nx-1 ? i+1 : i;
 const vz=z>0 && (z===nz-1 || time[i-nx]<time[i+nx]) ? i-nx : z<nz-1 ? i+nx : i;
 const wx=Math.max(0,time[i]-time[vx])/spacing**2, wz=Math.max(0,time[i]-time[vz])/zSpacing**2;
-const incoming=inletEnergy[i]>=0 ? inletEnergy[i] :
+let incoming=inletEnergy[i]>=0 ? inletEnergy[i] :
 (wx*remaining[vx]+wz*remaining[vz])/(wx+wz);
 const cap=amplitude[i]**2/2, unlimited=cap+loss[i];
-const variance=Math.min(cap,incoming*unlimited);
-loss[i]=incoming*unlimited-variance;
+const left=x?faceX[i-1]:faceX[i],right=x<nx-1?faceX[i]:left;
+const back=z?faceZ[i-nx]:faceZ[i],front=z<nz-1?faceZ[i]:back;
+const aperture=zSpacing*(Math.max(0,right)+Math.max(0,-left))+spacing*(Math.max(0,front)+Math.max(0,-back));
+if(ensemble&&!band.windSea&&inletEnergy[i]<0&&aperture>0){
+const inFlux=zSpacing*((x?Math.max(0,left)*flux[i-1]:0)+(x<nx-1?Math.max(0,-right)*flux[i+1]:0))+
+spacing*((z?Math.max(0,back)*flux[i-nx]:0)+(z<nz-1?Math.max(0,-front)*flux[i+nx]:0));
+incoming=unlimited?inFlux/(group[i]*unlimited*aperture):0;
+}
+const distance=aperture?spacing*zSpacing/aperture:Math.min(spacing,zSpacing);
+const kh=band.omega*delay[i]/spacing*(-bed[i]);
+const before=incoming*unlimited;
+const after=before*Math.exp(-drag*distance/group[i]*(band.omega/(lagoonWaveParameters.gravity*Math.sinh(Math.min(50,kh))))**2);
+friction[i]=(before-after)*lagoonWaveParameters.density*lagoonWaveParameters.gravity*group[i]/distance;
+const limit=ensemble&&ensemble[i]===1?(lagoonWaveParameters.breakerRatio*bed[i])**2/16:cap;
+const variance=Math.min(limit,after);
+flux[i]=variance*group[i];
+loss[i]=after-variance;
 if(loss[i]>0){
 const slope=Math.hypot((bed[i]-bed[vx])/spacing,(bed[i]-bed[vz])/zSpacing);
 similarity[i]=lagoonBreakerSimilarity(slope,band);
-const group=9.81*band.height**2/(16*band.omega*unlimited);
-power[i]=1025*9.81*loss[i]*group/Math.hypot(spacing*band.dirX,zSpacing*band.dirZ);
+power[i]=lagoonWaveParameters.density*lagoonWaveParameters.gravity*loss[i]*group[i]/distance;
 }
 amplitude[i]=Math.sqrt(2*variance);
-remaining[i]=unlimited ? variance/unlimited : 0;
+remaining[i]=unlimited ? variance/unlimited : incoming;
+bound[i]=Math.min(lagoonWaveParameters.boundLimit,amplitude[i]*kh/(-bed[i])* .5/Math.max(.001,Math.tanh(kh)**3));
 }
-return {time, amplitude, loss, remaining, power, similarity, band};
+return {time, amplitude, loss, remaining, power, similarity, group, bound, faceX,faceZ,flux,friction,band};
 }
 function lagoonResolvedWave(phaseSpan) {
 const t = Math.min(1, Math.max(0, 2*Math.abs(phaseSpan)/Math.PI-1));
@@ -13040,7 +13087,7 @@ float lagoonSkyVisibility(vec3 p,vec3 n){
 }
 `;
 const lagoonFoamHalfLife=3;
-const lagoonWaterDensity=1025;
+const lagoonWaterDensity=lagoonWaveParameters.density;
 const lagoonRainPoreDepth=.00003;
 const lagoonRainDryTime=lagoonRainPoreDepth*1000*2.45e6/200;
 function lagoonSandDrying(dt,wind){
@@ -13059,7 +13106,7 @@ return Math.min(.014,Math.max(.0007,.725*(.072/lagoonWaterDensity)**.6*Math.max(
 }
 function lagoonEntrainedAir(power,h,transported,dt,out){
 const mixing=Math.min(h,.012+.11*Math.cbrt(power));
-const volume=Math.min(.09*h,transported+dt*.11*power/(lagoonWaterDensity*9.81*mixing));
+const volume=Math.min(.09*h,transported+dt*.11*power/(lagoonWaterDensity*lagoonWaveParameters.gravity*mixing));
 const release=volume*(-Math.expm1(-dt/lagoonAirReleaseTime));
 out.air=volume-release;out.newCoverage=release/.00045;
 out.mixing=Math.max(mixing,Math.min(h,volume/.09));
@@ -13107,8 +13154,15 @@ fraction[i]=drain[i]>depth[i]?depth[i]/drain[i]:1;
 remaining[i]=depth[i]-Math.min(drain[i],depth[i]);
 }
 }
+function lagoonSubmergedBedFace(bed,rock,i,stride){
+const j=i+stride,left=bed[i],right=bed[j],delta=right-left;
+if(!delta||rock&&rock[i]!==rock[j])return Math.max(left,right);
+const ahead=bed[j+stride]-right,behind=left-bed[i-stride];
+const limited=s=>delta*s>0?Math.sign(delta)*Math.min(Math.abs(delta),Math.abs(s)):0;
+return Math.max(left+.5*limited(behind),right-.5*limited(ahead));
+}
 function createLagoonSurfGrid({nx,nz,spacing,zSpacing=spacing,bed,rock,boundary,drift,x0=0,z0=0,foamYield=1,permeability=0}) {
-const count=nx*nz, gravity=9.81, film=.0001;
+const count=nx*nz, gravity=lagoonWaveParameters.gravity, film=.0001;
 let depth=Float64Array.from(bed,y=>Math.max(0,-y));
 let qx=new Float64Array(count), qz=new Float64Array(count);
 let nextH=depth.slice(), nextX=qx.slice(), nextZ=qz.slice();
@@ -13122,6 +13176,17 @@ const entrained={};
 let elapsed=0;
 const drain=new Float64Array(count),fraction=new Float64Array(count);
 const impactX=new Float64Array(count),impactZ=new Float64Array(count);
+const faceBed=[new Float64Array(count),new Float64Array(count)];
+function refreshBedFaces(xMin=0,xMax=nx-1,zMin=0,zMax=nz-1){
+for(let z=Math.max(0,zMin-2);z<=Math.min(nz-1,zMax+1);z++){
+for(let x=Math.max(0,xMin-2);x<=Math.min(nx-1,xMax+1);x++){
+const i=x+nx*z;
+if(x<nx-1)faceBed[0][i]=x>0&&x<nx-2?lagoonSubmergedBedFace(bed,rock,i,1):Math.max(bed[i],bed[i+1]);
+if(z<nz-1)faceBed[1][i]=z>0&&z<nz-2?lagoonSubmergedBedFace(bed,rock,i,nx):Math.max(bed[i],bed[i+nx]);
+}
+}
+}
+refreshBedFaces();
 function face(i,j,axis,orientation,dt,measure) {
 const leftBed=bed[i], rightBed=j>=0?bed[j]:leftBed;
 const h=depth[i], u=h>film?qx[i]/h:0, v=h>film?qz[i]/h:0;
@@ -13138,11 +13203,26 @@ rt=axis===0?outside.vz:outside.vx;
 }else{
 r=h; rn=-un; rt=ut;
 }
-const crest=Math.max(leftBed,rightBed);
+const sill=Math.max(leftBed,rightBed),rise=Math.abs(rightBed-leftBed);
+const resolvedBed=j>=0&&Math.min(h+leftBed,r+rightBed)-sill>rise;
+const crest=resolvedBed?faceBed[axis][i]:sill;
 const a=Math.max(0,h+leftBed-crest), b=Math.max(0,r+rightBed-crest);
 const speed=Math.max(Math.abs(un)+Math.sqrt(gravity*a),Math.abs(rn)+Math.sqrt(gravity*b));
 const width=axis===0?spacing:zSpacing,scale=.5*dt/width;
-const volume=scale*(a*un+b*rn-speed*(b-a));
+let viscosity=speed;
+const stride=axis===0?1:nx,coord=axis===0?i%nx:Math.floor(i/nx);
+if(j>=0&&coord>0&&coord<(axis===0?nx:nz)-2&&a>film&&b>film){
+const jump=b-a;
+if(resolvedBed&&Math.abs(jump)>1e-10&&depth[i-stride]>film&&depth[j+stride]>film){
+const left=h+leftBed-depth[i-stride]-bed[i-stride];
+const right=depth[j+stride]+bed[j+stride]-r-rightBed;
+const c0=jump-left,c1=right-jump;
+const curvature=c0*c1>0?Math.min(c0/c1,c1/c0):0;
+const limiter=Math.max(curvature,0,Math.min(1,2*left/jump,2*right/jump));
+viscosity*=1-limiter*(1-Math.min(1,speed*dt/width));
+}
+}
+const volume=scale*(a*un+b*rn-viscosity*(b-a));
 if(rock&&j>=0){
 const leftWall=rock[j]&&a===0&&r<=film&&h>film,rightWall=rock[i]&&b===0&&h<=film&&r>film;
 if(leftWall||rightWall){
@@ -13164,9 +13244,12 @@ return;
 const portion=donorCell>=0?fraction[donorCell]:1;
 if(volume<0)nextH[i]-=portion*volume;
 if(volume>0&&j>=0)nextH[j]+=portion*volume;
-const normal=scale*(a*un*un+b*rn*rn-speed*(b*rn-a*un));
+const normal=scale*(a*un*un+b*rn*rn-viscosity*(b*rn-a*un));
 const head=.5*scale*gravity*(b*b-a*a);
-const tangent=scale*(a*un*ut+b*rn*rt-speed*(b*rt-a*ut));
+const meanT=.5*(ut+rt);
+const shear=Math.max(Math.abs(un),Math.abs(rn));
+const tangent=scale*(a*un*ut+b*rn*rt-viscosity*(b-a)*meanT-
+shear*.5*(a+b)*(rt-ut));
 const normalQ=axis===0?nextX:nextZ, tangentQ=axis===0?nextZ:nextX;
 normalQ[i]-=orientation*(portion*normal+head);
 tangentQ[i]-=portion*tangent;
@@ -13178,7 +13261,7 @@ if(j<0||un<=rn||Math.max(a,b)<film)return;
 const deep=Math.max(a,b),thin=Math.min(a,b),jump=deep-thin;
 const donor=a>b?i:j,receiver=a>b?j:i;
 const positiveCrest=depth[donor]-Math.max(0,-bed[donor]);
-if(positiveCrest<=.39*Math.max(.001,-bed[donor]))return;
+if(positiveCrest<=.5*lagoonWaveParameters.breakerRatio*Math.max(.001,-bed[donor]))return;
 const wetJump=thin>.002;
 const specificLoss=wetJump?jump**3/(4*thin*deep):.5*(un-rn)**2/gravity;
 const discharge=wetJump?Math.sqrt(.5*gravity*deep*thin*(deep+thin)):Math.abs(volume)*width/dt;
@@ -13227,7 +13310,7 @@ nextX[i]=x/(1+dt*impactX[i]);nextZ[i]=z/(1+dt*impactZ[i]);
 dissipation[i]+=lagoonWaterDensity*((x-nextX[i])*(x+nextX[i])+
 (z-nextZ[i])*(z+nextZ[i]))/(2*h*dt);
 }
-const friction=1/(1+dt*(.05+.004*Math.hypot(nextX[i],nextZ[i])/(h*h)));
+const friction=1/(1+dt*lagoonWaveParameters.sandDrag*Math.hypot(nextX[i],nextZ[i])/(h*h));
 nextX[i]*=friction; nextZ[i]*=friction;
 const u=nextX[i]/h,v=nextZ[i]/h;
 if(drift)drift(i,ambient);
@@ -13297,7 +13380,7 @@ forcedCell(i,dt);depth[i]=forcedH;qx[i]=forcedX;qz[i]=forcedZ;
 step(dt,wind,rainRate); remaining-=dt;
 }
 }
-return {advance,fields:()=>({depth,qx,qz,foam,moisture,rainWetness,breakingFront,dissipation,air,diameter,mixDepth,elapsed})};
+return {advance,refreshBedFaces,fields:()=>({depth,qx,qz,foam,moisture,rainWetness,breakingFront,dissipation,air,diameter,mixDepth,elapsed})};
 }
 const lagoonIncidentBands=[
 lagoonWaveBand(5.7,.34,-.24,-1,.3),
@@ -13317,12 +13400,12 @@ whitecaps:Math.min(1,3.84e-6*speed**3.41)};
 }
 function lagoonWindSea(speed,fetch,duration){
 if(speed<=0||duration<=0||fetch<=0)return {height:0,period:0};
-const g=9.81,X=Math.min(g*fetch/(speed*speed),(g*duration/(68.8*speed))**1.5);
+const g=lagoonWaveParameters.gravity,X=Math.min(g*fetch/(speed*speed),(g*duration/(68.8*speed))**1.5);
 return {height:speed*speed/g*Math.min(.0016*Math.sqrt(X),.2433),
 period:speed/g*Math.min(.286*Math.cbrt(X),8.134)};
 }
 function createLagoonActionSpectrum(){
-const gravity=9.81,rho=1025,periods=[.28,.52,.96,1.8,3.3,6.1,11.3,21];
+const gravity=lagoonWaveParameters.gravity,rho=lagoonWaveParameters.density,periods=[.28,.52,.96,1.8,3.3,6.1,11.3,21];
 const bins=periods.flatMap((period,j)=>Array.from({length:8},(_,d)=>{
 const angle=d*Math.PI/4,band=lagoonWaveBand(period,0,Math.cos(angle),Math.sin(angle),j*2.39+d*1.72);
 return {period,band,action:0,whitecapPower:0};
@@ -13335,7 +13418,7 @@ energy+=e;logT+=e*Math.log(bin.period);
 }
 return {energy,height:4*Math.sqrt(energy/(rho*gravity)),period:energy?Math.exp(logT/energy):0};
 }
-function advance(dt,wind,fetch){
+function advance(dt,wind,fetch,spatial=false){
 if(!(dt>0))return;
 const U=wind.speed;
 const deepVarianceScale=rho/gravity*(.0016*U*U)**2/16;
@@ -13364,7 +13447,7 @@ weights[row*8+(d+1)%8]=w*dw;
 let survivingAligned=0;
 for(let i=0;i<bins.length;i++){
 const bin=bins[i],omega=bin.band.omega,old=omega*bin.action;
-const group=gravity/(2*omega),travel=group/Math.max(32,fetch);
+const group=gravity/(2*omega),travel=spatial?0:group/Math.max(32,fetch);
 const steepness=omega**2/gravity*Math.sqrt(2*old/(rho*gravity));
 const breaking=.0015*omega*Math.min(1,(steepness/.055)**2);
 const rate=travel+breaking,decay=Math.exp(-rate*dt);
@@ -13384,21 +13467,102 @@ bin.action=(old+exchange+input*weights[i])/bin.band.omega;
 }
 return {advance,moments,bins};
 }
-function lagoonUpwindFetch(wind,layout,bed){
+function lagoonUpwindFetch(wind,layout,bed,x=0,z=12){
 if(!wind.speed)return 0;
 const {spacing,x0,z0,nx,nz}=layout;
 for(let d=0;d<30000;d+=spacing/2){
-const ix=Math.round((-d*wind.x/wind.speed-x0)/spacing);
-const iz=Math.round((12-d*wind.z/wind.speed-z0)/spacing);
+const ix=Math.round((x-d*wind.x/wind.speed-x0)/spacing);
+const iz=Math.round((z-d*wind.z/wind.speed-z0)/spacing);
 if(ix<0||iz<0||ix>=nx||iz>=nz)return 30000;
 if(bed[ix+iz*nx]>=0)return Math.max(spacing/2,d);
 }
 return 30000;
 }
-function createLagoonSwellTile(layout,bed,upstream,bands=lagoonIncidentBands){
+function createLagoonWindChart(layout,bed,windAt,start){
+const n=1+(layout.nx-1)/4,dx=4*layout.spacing,cells=[],templates=createLagoonActionSpectrum().bins;
+const wet=new Uint8Array(n*n),rates=new Float64Array(n*n);
+const periods=templates.filter((_,b)=>b%8===0);
+let stamp=start;
+for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+const k=j*n+i,h=-bed[4*i+4*j*layout.nx],x=layout.x0+i*dx,z=layout.z0+j*dx;
+const spectrum=createLagoonActionSpectrum();
+const group=periods.map(t=>lagoonWaveMedium(h,t.band).group);
+const cell={x,z,h,spectrum,group,wind:null,fetch:0,active:false};
+cells.push(cell);wet[k]=Number(h>0);
+if(!wet[k])continue;
+const wind=lagoonSeaWind(windAt(x,z,start));
+cell.wind=wind;cell.fetch=lagoonUpwindFetch(wind,layout,bed,x,z);
+if(wind.speed){cell.active=true;for(let t=0;t<12;t++)spectrum.advance(300,wind,cell.fetch);}
+}
+function advance(time){
+if(time-stamp<lagoonWaveNumerics.actionStep)return;
+for(const c of cells){
+if(c.h<=0)continue;
+const wind=lagoonSeaWind(windAt(c.x,c.z,time));
+if(Math.hypot(wind.x-c.wind.x,wind.z-c.wind.z)>.1)c.fetch=lagoonUpwindFetch(wind,layout,bed,c.x,c.z);
+c.wind=wind;if(wind.speed)c.active=true;
+}
+if(!cells.some(c=>c.active)){stamp=time;return;}
+while(stamp<time){
+const dt=Math.min(2,time-stamp);stamp+=dt;
+for(const c of cells)if(c.active)c.spectrum.advance(dt,c.wind,c.fetch,true);
+for(let b=0;b<64;b++){
+const band=templates[b].band;
+rates.fill(0);
+for(let i=0;i<cells.length;i++){
+const cell=cells[i],bin=cell.spectrum.bins[b];
+if(!bin.action||!wet[i])continue;
+const cg=cell.group[b>>3];
+for(const [delta,dir] of [[1,band.dirX],[n,band.dirZ]]){
+if(!dir)continue;
+const next=i+Math.sign(dir)*delta;
+const outside=next<0||next>=cells.length||(delta===1&&Math.floor(next/n)!==Math.floor(i/n));
+if(!outside&&!wet[next])continue;
+const flux=dt*cg*Math.abs(dir)/dx*bin.action;
+rates[i]-=flux;if(!outside){rates[next]+=flux;cells[next].active=true;}
+}
+}
+for(let i=0;i<cells.length;i++)cells[i].spectrum.bins[b].action+=rates[i];
+}
+}
+}
+function bands(){
+const rows=[];
+for(const [id,template] of templates.entries()){
+const variance=Float32Array.from(cells,c=>c.spectrum.bins[id].action*template.band.omega/(lagoonWaveParameters.density*lagoonWaveParameters.gravity));
+const peak=Math.max(...variance);if(peak<lagoonWaveNumerics.minCarrierHeight**2/8)continue;
+const height=Math.sqrt(8*peak);
+const power=Float32Array.from(cells,c=>c.spectrum.bins[id].whitecapPower);
+function sample(field,x,z){
+const gx=Math.max(0,Math.min(n-1,(x-layout.x0)/dx)),gz=Math.max(0,Math.min(n-1,(z-layout.z0)/dx));
+const i=Math.min(n-2,Math.floor(gx)),j=Math.min(n-2,Math.floor(gz)),k=i+j*n,a=gx-i,b=gz-j;
+return (1-b)*((1-a)*field[k]+a*field[k+1])+b*((1-a)*field[k+n]+a*field[k+n+1]);
+}
+rows.push({...template.band,id,height,windSea:true,variance,
+scaleAt:(x,z)=>Math.sqrt(sample(variance,x,z)/peak),powerAt:(x,z)=>sample(power,x,z)});
+}
+return rows;
+}
+return {advance,bands};
+}
+function createLagoonSwellTile(layout,bed,upstream,bands=lagoonIncidentBands,previous){
 const {nx,nz,x0,z0,spacing,zSpacing=spacing}=layout;
+const ensemble=bands.length>1?Float64Array.from(bed,(y,i)=>{
+if(y>=0)return 0;
+let variance=0;
+for(const band of bands){
+const m=lagoonWaveMedium(-y,band),scale=band.scaleAt?.(x0+i%nx*spacing,z0+Math.floor(i/nx)*zSpacing)??1;
+variance+=scale**2*(m.height**2/8+m.lostVariance);
+}
+const ratio=(lagoonWaveParameters.breakerRatio*y)**2/(8*variance);
+return Math.min(1,ratio/2,-Math.expm1(-ratio));
+}):null;
 const fields=bands.map((band,b)=>lagoonWaveArrival(bed,nx,nz,spacing,band,x0,z0,
-upstream ? (x,z)=>upstream.seed(x,z,b) : null,zSpacing));
+upstream ? (x,z)=>upstream.seed(x,z,b) : null,zSpacing,ensemble,layout.bottomFriction??0));
+if(previous)for(const field of fields){
+field.previous=previous.fields.find(f=>f.band.omega===field.band.omega&&f.band.phase===field.band.phase&&
+f.band.dirX===field.band.dirX&&f.band.dirZ===field.band.dirZ)?.amplitude;
+}
 function sample(x,z,visit){
 const gx=(x-x0)/spacing,gz=(z-z0)/zSpacing;
 if(gx<0||gz<0||gx>nx-1||gz>nz-1)return false;
@@ -13423,17 +13587,17 @@ function point(x,z,directions=true){
 if(x<x0 || x>x0+(nx-1)*spacing || z<z0 || z>z0+(nz-1)*zSpacing){
 if(upstream)return upstream.point(x,z,directions);
 return bands.map(band=>{
-const k=band.omega**2/9.81;
+const k=band.omega**2/lagoonWaveParameters.gravity;
 const kx=k*band.dirX,kz=k*band.dirZ;
 return {band,k,kx,kz,time:(kx*x+kz*z)/band.omega,amplitude:band.height/2,loss:0};
 });
 }
-const points=bands.map(band=>({band,time:0,weight:0,amplitude:0,loss:0,kx:0,kz:0,k:0,wx:0,wz:0}));
+const points=bands.map(band=>({band,bound:0,oldAmplitude:0,time:0,weight:0,amplitude:0,loss:0,kx:0,kz:0,k:0,wx:0,wz:0}));
 sample(x,z,(i,weight,dx,dz)=>{
 for(let b=0;b<fields.length;b++){
 const field=fields[b],t=field.time[i],p=points[b];
 if(!Number.isFinite(t))continue;
-p.weight+=weight; p.time+=weight*t; p.amplitude+=weight*field.amplitude[i];
+p.weight+=weight; p.time+=weight*t; p.amplitude+=weight*field.amplitude[i];p.bound+=weight*field.bound[i];p.oldAmplitude+=weight*(field.previous?.[i]??0);
 if(directions){
 p.loss+=weight*field.loss[i];
 p.kx+=dx*t; p.kz+=dz*t; p.wx+=dx; p.wz+=dz;
@@ -13453,12 +13617,44 @@ return points;
 }
 return {...layout,bed,fields,seed,point};
 }
+function lagoonWaveShape(p,phase,first=1,second=1){
+const b=p.bound??0;
+const mix=p.band.mix??1;
+const amplitude=mix===1?p.amplitude:p.oldAmplitude+(p.amplitude-p.oldAmplitude)*mix;
+return amplitude/Math.sqrt(1+b*b)*(first*Math.cos(phase)+b*second*Math.cos(2*phase+lagoonWaveParameters.boundLag));
+}
 function lagoonSwellHeightAt(point,time,footprint=0){
 let h=0;
 for(let b=0;b<point.length;b++){
 const p=point[b], omega=p.band.omega;
 const filter=footprint?lagoonResolvedWave(footprint*p.k):1;
-h+=(p.band.gain??1)*p.amplitude*Math.cos(omega*(time-p.time)+p.band.phase)*filter;
+h+=(p.band.gain??1)*lagoonWaveShape(p,omega*(time-p.time)+p.band.phase,filter,footprint?lagoonResolvedWave(2*footprint*p.k):1);
+}
+return h;
+}
+function lagoonSurfaceCoefficients(points){
+const values=new Float64Array(8*points.length);
+for(let i=0;i<points.length;i++){
+const p=points[i],phase=p.band.phase-p.time*p.band.omega,b=p.bound??0;
+const a=p.amplitude/Math.sqrt(1+b*b),delta=((p.oldAmplitude??0)-p.amplitude)/Math.sqrt(1+b*b);
+const c=Math.cos(phase),s=-Math.sin(phase),c2=b*Math.cos(2*phase+lagoonWaveParameters.boundLag),s2=-b*Math.sin(2*phase+lagoonWaveParameters.boundLag);
+values.set([a*c,a*s,a*c2,a*s2,delta*c,delta*s,delta*c2,delta*s2],8*i);
+}
+return values;
+}
+function lagoonSurfaceClock(fields,t){
+const clock=new Float64Array(5*fields.length);
+for(let i=0;i<fields.length;i++){
+const b=fields[i].band,phase=t*b.omega;
+clock.set([Math.cos(phase),Math.sin(phase),Math.cos(2*phase),Math.sin(2*phase),1-(b.mix??1)],5*i);
+}
+return clock;
+}
+function lagoonSurfaceSum(c,clock){
+let h=0;
+for(let j=0,k=0;j<clock.length;j+=5,k+=8){
+h+=c[k]*clock[j]+c[k+1]*clock[j+1]+c[k+2]*clock[j+2]+c[k+3]*clock[j+3];
+if(clock[j+4])h+=clock[j+4]*(c[k+4]*clock[j]+c[k+5]*clock[j+1]+c[k+6]*clock[j+2]+c[k+7]*clock[j+3]);
 }
 return h;
 }
@@ -13467,12 +13663,12 @@ out.level=0; out.vx=0; out.vz=0;
 for(const p of point){
 if(!p.k || depth<=0)continue;
 const phase=p.band.omega*(t-p.time)+p.band.phase;
-const height=(p.band.gain??1)*p.amplitude*Math.cos(phase);
+const height=(p.band.gain??1)*lagoonWaveShape(p,phase);
 const speed=height*p.band.omega/(depth*p.k*p.k);
 out.level+=height; out.vx+=speed*p.kx; out.vz+=speed*p.kz;
 }
 }
-function createLagoonRegionalFoam(world){
+function createLagoonRegionalFoam(world,shore){
 const n=world.nx,count=n*n,entrained={};
 let coverage=new Float32Array(count),air=coverage.slice(),next=coverage.slice(),nextAir=coverage.slice();
 function sample(field,x,z){
@@ -13481,24 +13677,51 @@ const gz=Math.max(0,Math.min(n-1,(z-world.z0)/world.spacing));
 const i=Math.min(n-2,Math.floor(gx)),j=Math.min(n-2,Math.floor(gz)),a=gx-i,b=gz-j,k=j*n+i;
 return (1-b)*((1-a)*field[k]+a*field[k+1])+b*((1-a)*field[k+n]+a*field[k+n+1]);
 }
-function advance(dt,t,wind){
-const decay=2**(-dt/(lagoonFoamHalfLife*lagoonFoamStability));
+const ocean=[];
 for(let i=0;i<count;i++){
 const x=world.x0+(i%n)*world.spacing,z=world.z0+Math.floor(i/n)*world.spacing,h=-world.bed[i];
-if(h<=0||(x>=-36&&x<=36&&z>=-20&&z<=7)){next[i]=nextAir[i]=0;continue;}
-let power=0,ux=0,uz=0;
-for(const field of world.fields){
-const {band}=field,arrival=field.time[i];
-if(!Number.isFinite(arrival))continue;
-const phase=band.omega*(t-arrival)+band.phase,crest=Math.max(0,Math.cos(phase));
-const gain=band.gain??1,a=field.amplitude[i]*gain,xi=field.similarity[i];
-const gate=xi<.5?4*crest**2:xi<3.3?16/3*crest**4:Math.PI*crest;
-power+=field.power[i]*gain**2*gate;
-if(band.windSea)power+=band.bin.whitecapPower*gain**2*field.remaining[i]*4*crest**2*
-Math.min(1,wind.whitecaps/.025);
-const drift=a*a*band.omega/(2*Math.max(.1,h));
-ux+=drift*band.dirX;uz+=drift*band.dirZ;
+if(h<=0)continue;
+if(shore&&x>=shore.x0&&x<=shore.x0+(shore.nx-1)*shore.spacing&&
+z>=shore.z0&&z<=shore.z0+(shore.nz-1)*shore.zSpacing)continue;
+ocean.push({i,x,z,h});
 }
+let previousFields;
+const uxGrid=new Float64Array(count),uzGrid=uxGrid.slice(),sources=[];
+const powerGrid=new Float64Array(count);
+function refreshSources(fields){
+if(previousFields===fields)return;
+previousFields=fields;sources.length=0;uxGrid.fill(0);uzGrid.fill(0);
+for(const field of fields){
+const {band}=field,rows=[];
+for(const {i,x,z,h} of ocean){
+const arrival=field.time[i];
+if(!Number.isFinite(arrival))continue;
+const a=field.amplitude[i],drift=a*a*band.omega/(2*Math.max(.1,h));
+uxGrid[i]+=drift*band.dirX;uzGrid[i]+=drift*band.dirZ;
+const loss=field.power[i],wind=band.windSea?4*band.powerAt(x,z)*field.remaining[i]:0;
+if(loss||wind){
+const phi=band.phase-band.omega*arrival;
+rows.push({i,loss,wind,xi:field.similarity[i],cos:Math.cos(phi),sin:Math.sin(phi)});
+}
+}
+sources.push({omega:band.omega,rows});
+}
+}
+function advance(dt,t,wind){
+refreshSources(world.fields);
+const decay=2**(-dt/(lagoonFoamHalfLife*lagoonFoamStability));
+const whitecaps=Math.min(1,wind.whitecaps/.025);
+powerGrid.fill(0);
+for(const {omega,rows} of sources){
+const c=Math.cos(omega*t),s=Math.sin(omega*t);
+for(const row of rows){
+const crest=Math.max(0,c*row.cos-s*row.sin),square=crest*crest;
+const gate=row.xi<.5?4*square:row.xi<3.3?16/3*square*square:Math.PI*crest;
+powerGrid[row.i]+=row.loss*gate+row.wind*square*whitecaps;
+}
+}
+for(const {i,x,z,h} of ocean){
+const ux=uxGrid[i],uz=uzGrid[i],power=powerGrid[i];
 const transported=sample(air,x-dt*ux,z-dt*uz);
 lagoonEntrainedAir(power,h,transported,dt,entrained);nextAir[i]=entrained.air;
 const old=sample(coverage,x-dt*(ux+.03*wind.x),z-dt*(uz+.03*wind.z))*decay;
@@ -13511,7 +13734,7 @@ return {advance,at:(x,z)=>sample(coverage,x,z),get coverage(){return coverage;}}
 function createLagoonWorldSwell({windAt=lagoonWindAt,swellAt=()=>lagoonIncidentBands,
 reefDepth=(bedY)=>-bedY,startTime=0}={}){
 const x0=-960,z0=-1024,spacing=32,segments=72;
-const nx=segments+1,layout={nx,nz:nx,x0,z0,spacing};
+const nx=segments+1,layout={nx,nz:nx,x0,z0,spacing,bottomFriction:lagoonWaveParameters.spectralBedLoss};
 const crestDistance=new Float32Array(nx*nx),passMask=new Float32Array(nx*nx);
 const bed=Float32Array.from({length:nx*nx},(_,i)=>{
 const x=x0+(i%nx)*spacing,z=z0+Math.floor(i/nx)*spacing;
@@ -13527,38 +13750,29 @@ return site.landform===lagoonLandform.REEF_CREST||site.landform===lagoonLandform
 -reefDepth(y,x,z):y;
 });
 const swell=swellAt(startTime);
-const spectrum=createLagoonActionSpectrum();
-let checked=-Infinity,generation=0,previous=[],current=[],transition=-Infinity;
-let clock=startTime,tile,lastWind=null,fetch=0;
+const spectrum=createLagoonWindChart(layout,bed,windAt,startTime);
+let checked=-Infinity,generation=0,current=[],tile;
 function update(t){
 const wind=lagoonSeaWind(windAt(0,12,t));
-if(!lastWind||Math.hypot(wind.x-lastWind.x,wind.z-lastWind.z)>.1){
-if(wind.speed)fetch=lagoonUpwindFetch(wind,layout,bed);
-lastWind=wind;
-}
-if(!tile){
-for(let i=0;i<120;i++)spectrum.advance(30,wind,fetch);
-}else spectrum.advance(Math.max(0,t-clock),wind,fetch);
-clock=t;
-if(t-checked>=8){
+spectrum.advance(t);
+if(t-checked>=lagoonWaveNumerics.envelopeInterval){
 checked=t;
-const selected=spectrum.bins.map((bin,id)=>({bin,id,height:Math.sqrt(8*bin.action*bin.band.omega/(1025*9.81))}))
-.filter(row=>row.height>.0005).sort((a,b)=>b.height-a.height).slice(0,6).sort((a,b)=>a.id-b.id);
-if(!tile||selected.length!==current.length||selected.some((row,j)=>
-current[j]?.bin!==row.bin||Math.abs(row.height-current[j].height)>.002)){
-previous=current;
-current=selected.map(({bin,height})=>({...bin.band,height,windSea:true,bin,gain:0}));
-transition=t;
-tile=createLagoonSwellTile(layout,bed,null,[...swell,...previous,...current]);
+const next=spectrum.bands();
+const changed=next.length!==current.length||next.some((b,i)=>b.id!==current[i].id||
+b.variance.some((v,j)=>Math.abs(Math.sqrt(v)-Math.sqrt(current[i].variance[j]))>lagoonWaveNumerics.envelopeTolerance));
+if(!tile||changed){
+const retired=current.filter(b=>b.height&&!next.some(n=>n.id===b.id)).map(b=>({...b,height:0,powerAt:()=>0}));
+current=next;
+const carriers=[...swell,...current,...retired].map(b=>({...b,mix:tile?0:1}));
+tile=createLagoonSwellTile(layout,bed,null,carriers,tile);
+for(const {band} of tile.fields)band.changedAt=generation?t:-Infinity;
 generation++;
 }
 }
-setGain(t);return wind;
+for(const {band} of tile.fields){
+const blend=Math.min(1,(t-band.changedAt)/lagoonWaveNumerics.envelopeInterval);band.mix=blend*blend*(3-2*blend);
 }
-function setGain(t){
-const blend=Math.min(1,Math.max(0,(t-transition)/6));
-for(const b of previous)b.gain=1-blend;
-for(const b of current)b.gain=generation===1?1:blend;
+return wind;
 }
 update(startTime);
 return {...layout,bed,crestDistance,passMask,update,spectrum,get revision(){return generation;},get fields(){return tile.fields;},
@@ -13566,12 +13780,14 @@ point:(...args)=>tile.point(...args),seed:(...args)=>tile.seed(...args)};
 }
 function lagoonOpenWaterEdge(h,un,ut,externalH,externalUn,externalUt,out){
 if(h===externalH&&un===externalUn){out.h=h;out.un=un;out.ut=un<0?externalUt:ut;return;}
-const c=Math.sqrt(9.81*h),ce=Math.sqrt(9.81*externalH);
+const c=Math.sqrt(lagoonWaveParameters.gravity*h),ce=Math.sqrt(lagoonWaveParameters.gravity*externalH);
 if(h>0&&un>=c){out.h=h;out.un=un;out.ut=ut;return;}
 if(externalH===0||externalUn<=-ce){out.h=externalH;out.un=externalUn;out.ut=externalUt;return;}
-const incoming=externalUn-2*ce,outgoing=un+2*c;
+const du=un-externalUn,dv=ut-externalUt;
+const projected=dv && du*(c-ce)>=0 ? ce+(c-ce)*(1-Math.abs(du)/Math.hypot(du,dv)) : ce;
+const incoming=externalUn-2*projected,outgoing=un+2*c;
 out.un=.5*(outgoing+incoming);
-out.h=Math.max(0,.25*(outgoing-incoming))**2/9.81;
+out.h=Math.max(0,.25*(outgoing-incoming))**2/lagoonWaveParameters.gravity;
 out.ut=out.un<0?externalUt:ut;
 }
 function createLagoonShoreWater({world,layout,bedAt,rockAt,flowAt,startTime=0,permeability=0,blendOffshore=false}){
@@ -13580,43 +13796,58 @@ const bed=new Float64Array(nx*nz),rock=new Uint8Array(nx*nz),edge={};
 let bedTime=startTime;
 const xAt=i=>x0+(i%nx)*spacing, zAt=i=>z0+Math.floor(i/nx)*zSpacing;
 const border=new Array(nx*nz);
-const overlap=[];
+const overlap=[],shortWaves=[];
 if(blendOffshore)for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
 const k=j*nx+i;
 const metres=Math.min(Math.min(i,nx-1-i)*spacing/8,j*zSpacing/3,(nz-1-j)*zSpacing/6);
 if(metres<1){
 const t=metres;
-overlap.push({k,x:xAt(k),z:zAt(k),local:t*t*(3-2*t),point:world.point(xAt(k),zAt(k))});
+overlap.push({k,x:xAt(k),z:zAt(k),local:t*t*(3-2*t),coeff:lagoonSurfaceCoefficients(world.point(xAt(k),zAt(k)))});
 }
 }
 const meanX=new Float32Array(nx*nz),meanZ=new Float32Array(nx*nz);
 let flowRevision=-1;
-let tile,dirty=true,revision=world.revision;
+let motion,tile,dirty=true,revision=world.revision;
 function refreshBed(box){
 const firstX=Math.max(0,Math.ceil((box.minX-x0)/spacing));
 const lastX=Math.min(nx-1,Math.floor((box.maxX-x0)/spacing));
 const firstZ=Math.max(0,Math.ceil((box.minZ-z0)/zSpacing));
 const lastZ=Math.min(nz-1,Math.floor((box.maxZ-z0)/zSpacing));
+let changed=false;
 for(let j=firstZ;j<=lastZ;j++)for(let i=firstX;i<=lastX;i++){
 const k=j*nx+i,x=xAt(k),z=zAt(k),sand=bedAt(x,z);
 const top=rockAt?rockAt(x,z,bedTime):-Infinity,y=Math.max(sand,top);
-rock[k]=Number(top>sand);
-if(bed[k]!==y){bed[k]=y; dirty=true;}
+const wall=Number(top>sand);
+if(bed[k]!==y||rock[k]!==wall){bed[k]=y;rock[k]=wall;changed=true;}
 }
+if(changed){dirty=true;motion?.refreshBedFaces(firstX,lastX,firstZ,lastZ);}
 }
 const extent={minX:x0,minZ:z0,maxX:xAt(bed.length-1),maxZ:zAt(bed.length-1)};
 refreshBed(extent);
 function refreshSwell(){
 if(!dirty)return;
-tile=createLagoonSwellTile(layout,bed,world,world.fields.map(f=>f.band));
+tile=createLagoonSwellTile(layout,bed,world,world.fields.map(f=>f.band),tile);
+shortWaves.length=0;
 for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
-if(i && j && i!==nx-1 && j!==nz-1)continue;
-const k=j*nx+i;
-border[k]=tile.point(xAt(k),zAt(k));
+const k=j*nx+i,points=tile.point(xAt(k),zAt(k));
+const boundary=i===0||j===0||i===nx-1||j===nz-1,tail=[];
+for(const p of points){
+const span=Math.hypot(p.kx*spacing,p.kz*zSpacing);
+const cells=2*Math.PI/(span||Number.MIN_VALUE);
+const t=Math.max(0,Math.min(1,(cells-lagoonWaveNumerics.partialCells)/(lagoonWaveNumerics.fullCells-lagoonWaveNumerics.partialCells)));
+const resolved=t*t*(3-2*t);
+if(resolved<1 && p.amplitude){
+const visible=(1-resolved)*lagoonResolvedWave(span);
+if(visible)tail.push({...p,amplitude:p.amplitude*visible,oldAmplitude:p.oldAmplitude*visible});
+}
+p.amplitude*=resolved;p.oldAmplitude*=resolved;
+}
+if(tail.length)shortWaves.push({k,tail});
+if(boundary)border[k]=points;
 }
 dirty=false;
 }
-const motion=createLagoonSurfGrid({nx,nz,x0,z0,bed,rock,spacing,zSpacing,permeability,
+motion=createLagoonSurfGrid({nx,nz,x0,z0,bed,rock,spacing,zSpacing,permeability,
 boundary(i,axis,side,t,out,h,qx,qz){
 if(bed[i]>=0)return false;
 lagoonSwellBoundary(border[i],-bed[i],t+startTime,out);
@@ -13639,13 +13870,20 @@ rgba[4*i+1]=depth[i];
 rgba[4*i+2]=foam[i];
 rgba[4*i+3]=moisture[i]+(1-moisture[i])*rainWetness[i];
 }
+for(const {k,tail} of shortWaves){
+if(depth[k]<=0)continue;
+const residual=lagoonSwellHeightAt(tail,startTime+elapsed);
+const column=Math.max(0,depth[k]+residual);
+rgba[4*k]=bed[k]+column;rgba[4*k+1]=column;
+}
 const decay=lagoonSandDrying(dt,wind);
+const clock=overlap.length?lagoonSurfaceClock(world.fields,startTime+elapsed):null;
 for(const cell of overlap){
-const {k,local,point}=cell;
-const sea=lagoonSwellHeightAt(point,startTime+elapsed);
+const {k,local,coeff}=cell;
+const sea=lagoonSurfaceSum(coeff,clock);
 const baseDepth=Math.max(0,sea-bed[k]);
 rgba[4*k]=local*rgba[4*k]+(1-local)*Math.max(bed[k],sea);
-rgba[4*k+1]=local*depth[k]+(1-local)*baseDepth;
+rgba[4*k+1]=local*rgba[4*k+1]+(1-local)*baseDepth;
 cell.wet=Math.max(Math.min(1,baseDepth/.018),(cell.wet??0)*decay);
 rgba[4*k+2]*=local;
 const wetted=local*moisture[k]+(1-local)*cell.wet;
@@ -13657,7 +13895,7 @@ function advance(dt,sources=[]){
 wind=world.update?.(startTime+motion.fields().elapsed);
 if(revision!==world.revision){
 dirty=true;revision=world.revision;
-for(const row of overlap)row.point=world.point(xAt(row.k),zAt(row.k));
+for(const row of overlap)row.coeff=lagoonSurfaceCoefficients(world.point(xAt(row.k),zAt(row.k)));
 }
 bedTime=startTime+motion.fields().elapsed;
 if(flowAt){
@@ -13731,7 +13969,7 @@ function createVisibleWater(low,now){
 const water=createLagoonGameWater(low,now);
 const {nx,nz,x0,z0,spacing,zSpacing}=water.layout;
 const width=nx+32,height=nz+48, half=THREE.DataUtils.toHalfFloat;
-const regional=createLagoonRegionalFoam(water.world),atlasHeight=height+water.world.nz;
+const regional=createLagoonRegionalFoam(water.world,water.layout),atlasHeight=height+water.world.nz;
 let data=new Uint16Array(width*atlasHeight*4);
 const outer=[],previous=new Float32Array(nx*nz);
 const tex=new THREE.DataTexture(data.slice(),width,atlasHeight,THREE.RGBAFormat,THREE.HalfFloatType);
@@ -13758,24 +13996,18 @@ let revision=-1;
 function refreshCoefficients(){
 if(revision===water.world.revision)return;
 for(const cell of outer){
-cell.point=water.world.point(cell.x,cell.z);
-cell.coeff=cell.point.flatMap(p=>{
-const phase=p.band.phase-p.time*p.band.omega;
-return [p.amplitude*Math.cos(phase),-p.amplitude*Math.sin(phase)];
-});
+cell.coeff=lagoonSurfaceCoefficients(water.world.point(cell.x,cell.z));
 }
 revision=water.world.revision;
 }
 let carry=0,stamp=now,step=1/30,lastDuration=step;
 function publish(dt=0){
 refreshCoefficients();
-const trig=water.world.fields.flatMap(({band})=>[(band.gain??1)*Math.cos(stamp*band.omega),
-(band.gain??1)*Math.sin(stamp*band.omega)]);
+const clock=lagoonSurfaceClock(water.world.fields,stamp);
 const wind=water.getWind(),drying=lagoonSandDrying(dt,wind);
 for(const cell of outer){
 const {k,coeff,bed,x,z}=cell;
-let h=0;
-for(let b=0;b<trig.length;b++)h+=coeff[b]*trig[b];
+const h=lagoonSurfaceSum(coeff,clock);
 const depth=Math.max(0,h-bed);
 cell.wet=Math.max(Math.min(1,depth/.018),cell.wet*drying);
 cell.rainWet=lagoonRainSoak(cell.rainWet,depth<.018&&wind?.rain?wind.rain(x,z):0,dt);
