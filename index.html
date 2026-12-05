@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>泻湖水族馆 | v39.6</title>
-<meta name="lagoon-release" content="v39.6">
+<title>泻湖水族馆 | v39.7</title>
+<meta name="lagoon-release" content="v39.7">
 <style>
 :root{
   --glass-bg:rgba(249,253,252,.66);
@@ -6889,6 +6889,7 @@ return { oceanRange, openWaterEdge, lagoonAirFresnel, lagoonOceanGrazing };
 function lagoonOceanNodes(bindings, shared){
 const { Fn, If, Loop, add, cameraPosition, clamp, cos, dot, float, length, max, min, mix, mul, normalGeometry, normalize, reflect, sin, smoothstep, sqrt, sub, vec2, vec3 } = THREE.TSL;
 const { lagoonAirFresnel,lagoonOceanGrazing,atmosphereAirLoss,atmosphereSkyRadiance,lagoonCloudReflection,weatherRainCurtain } = shared;
+const {lagoonCloudSkyLight,lagoonCloudLight}=shared;
 const normal = normalGeometry;
 const uOceanPixelAngle = bindings.uniform('uOceanPixelAngle', 'float');
 const surfaceLight = bindings.uniform('uAtmosSurfaceLight', 'float');
@@ -6964,7 +6965,7 @@ sky.assign(mix(sky,weatherRainCurtain(surface,reflected,cloud,night),resolved));
 sky.assign(mix(air,sky,smoothstep(0,.012,reflected.y)));
 });
 const day=mix(vec3(...LAGOON_DEEP_REFLECTANCE),vec3(...LAGOON_GRAZING_REFLECTANCE),lagoonOceanGrazing(meanCos));
-const deep=mix(day,vec3(.004,.012,.030),night).mul(surfaceLight);
+const deep=mix(day,vec3(.004,.012,.030),night).mul(surfaceLight,lagoonCloudSkyLight(p,night));
 const ocean = mix( deep, sky, fresnel ).toVar();
 If( night.lessThan( .995 ).and( sun.y.greaterThan( 0 ) ), () => {
 const core=.00135, width=variance.mul(4).add(core).toVar();
@@ -6972,7 +6973,7 @@ const halfVector = sun.sub( ray ).toVar();
 const mismatch = slope.add( halfVector.xz.div( max( .18, halfVector.y ) ) ).toVar();
 const glint = max( 0, dot( mismatch, mismatch ).div( width ).oneMinus() ).toVar();
 const strength = night.oneMinus().mul( smoothstep( .025, .25, sun.y ) ).mul( glint.mul( glint ) ).mul( mul(2.2,core).div(width) );
-ocean.addAssign( sunColor.mul( strength ) );
+If(glint.greaterThan(0),()=>ocean.addAssign(sunColor.mul(strength,lagoonCloudLight(vec3(p.x,0,p.y),sun,t,night))));
 } );
 return mix( shared.lagoonOffshoreFoam(ocean,p,surfaceLight), air, haze );
 }, { ray: 'vec3', distanceToSea: 'float', air: 'vec3', sun: 'vec3', sunColor: 'vec3', t: 'float', night: 'float', return: 'vec3' } );
@@ -7612,19 +7613,34 @@ const map=bindings.uniform('uCloudMap','texture'),strength=bindings.uniform('uCl
 const layer=bindings.uniform('uCloudLayer','vec4'),drift=bindings.uniform('uCloudDrift','vec2');
 const nodes=bindings.uniform('uCloudNodes','texture'),surface=bindings.uniform('uCloudSurface','texture');
 const surfaceFrame=bindings.uniform('uCloudSurfaceFrame','vec3'),nodeCount=bindings.uniform('uCloudNodeCount','int');
+const storm=bindings.uniform('uCloudStorm','vec3'),rainExtent=bindings.uniform('uRainExtent','vec3');
+const stormShadow=bindings.uniform('uCloudStormShadow','vec4');
 const wind=bindings.uniform('uCloudWind','vec2');
 const qualitySteps=bindings.uniform('uCloudSteps','int'),detail=texture3D(cloudDetailTexture);
 const skyTop=bindings.uniform('uCloudSkyTop','vec3'),skyHorizon=bindings.uniform('uCloudSkyHorizon','vec3');
 const fieldUV=xz=>xz.sub(drift).div(weatherTileMetres).add(vec2(.342,.613));
+const surfaceAt=Fn(([xz])=>{
+const uv=xz.sub(surfaceFrame.xy).div(surfaceFrame.z).toVar();
+const edge=min(uv,uv.oneMinus()).toVar();
+const border=min(edge.x,edge.y).toVar();
+If(border.greaterThanEqual(.03125),()=>lagoonReturn(surface.sample(uv).level(0).rgb));
+const p=xz.sub(storm.xy).div(rainExtent.xy).toVar();
+const s=xz.sub(stormShadow.xy).div(rainExtent.xy).toVar();
+const wet=smoothstep(.04,1,dot(p,p)).oneMinus().mul(stormShadow.w).toVar();
+const shadow=smoothstep(.04,1,dot(s,s)).oneMinus().mul(stormShadow.z);
+const offshore=vec3(shadow.oneMinus(),wet,wet.mul(.28).oneMinus());
+If(border.lessThanEqual(0),()=>lagoonReturn(offshore));
+return mix(offshore,surface.sample(uv).level(0).rgb,smoothstep(0,.03125,border));
+},{xz:'vec2',return:'vec3'});
+const lagoonCloudSkyLight=Fn(([xz,night])=>mix(1,surfaceAt(xz).b,night.oneMinus().mul(strength)),
+{xz:'vec2',night:'float',return:'float'});
 const lagoonCloudLight=Fn(([point,sun,t,night])=>{
 const daylight=night.oneMinus().mul(strength).toVar();
 If(daylight.lessThanEqual(.001).or(sun.y.lessThanEqual(.025)),()=>lagoonReturn(1.));
 const waterRay=refract(sun.negate(),vec3(0,1,0),1/1.333).toVar();
 const atSurface=point.xz.add(waterRay.xz.mul(max(point.y.negate(),0).div(waterRay.y)))
 .sub(sun.xz.mul(max(point.y,0).div(sun.y)));
-const uv=atSurface.sub(surfaceFrame.xy).div(surfaceFrame.z).toVar();
-If(uv.x.lessThan(0).or(uv.y.lessThan(0)).or(uv.x.greaterThan(1)).or(uv.y.greaterThan(1)),()=>lagoonReturn(1.));
-const effects=surface.sample(uv).level(0).rg.toVar();
+const effects=surfaceAt(atSurface).rg.toVar();
 return mix(1,effects.r,daylight).mul(effects.g.mul(.38).oneMinus());
 },{point:'vec3',sun:'vec3',t:'float',night:'float',return:'float'});
 const hg=(mu,g)=>{
@@ -7724,6 +7740,7 @@ const shape=nodes.load(ivec2(2,node.sub(1))).toVar();
 const form=nodes.load(ivec2(3,node.sub(1))).toVar();
 const cloudShape=vec4(shape.zw,form.xy).toVar();
 const bounce=groundRadiance(node.sub(1),sun,solar).toVar();
+const rainLoad=nodes.load(ivec2(4,node.sub(1))).w.toVar();
 const centre=vec3(low.x.add(high.x).mul(.5),low.y,low.z.add(high.z).mul(.5)).toVar();
 const axes=vec3(shape.x,high.y.sub(low.y),shape.y).toVar();
 const lightOffset=local(centre.add(sun.mul(axes.y.mul(.35))),centre,axes).toVar();
@@ -7750,7 +7767,8 @@ const diffuse=mix(skyTop.mul(.31).add(skyHorizon.mul(.15)),skyTop.mul(1.35),smoo
 const direct=solar.mul(powder.mul(.24).add(.60).mul(sunScatter(mu,depth)));
 const path=axes.y.mul(p.y).mul(density);
 const fromBelow=smoothstep(.05,.56,p.y).oneMinus().mul(exp(path.mul(-.30*cloudOpticalExtinction)));
-radiance.addAssign(transmission.mul(alpha).mul(diffuse.add(direct).add(bounce.mul(fromBelow))));
+const rainShadow=exp(rainLoad.mul(-1.6).mul(smoothstep(.06,.68,p.y).oneMinus()));
+radiance.addAssign(transmission.mul(alpha).mul(diffuse.add(direct).mul(rainShadow).add(bounce.mul(fromBelow))));
 transmission.mulAssign(alpha.oneMinus());
 });
 });
@@ -7798,7 +7816,7 @@ transmission.mulAssign(alpha.oneMinus());
 });
 return radiance.add(air.mul(transmission));
 },{eye:'vec3',ray:'vec3',air:'vec3',sun:'vec3',solar:'vec3',spread:'float',return:'vec3'});
-return {lagoonCloudLight,lagoonCloudSky,lagoonCloudReflection,lagoonCloudVolume,weatherCirrus:cirrus};
+return {lagoonCloudLight,lagoonCloudSkyLight,lagoonCloudSky,lagoonCloudReflection,lagoonCloudVolume,weatherCirrus:cirrus};
 }
 function lagoonFishWakeNodes(bindings){
 const {Fn,If,abs,clamp,dot,exp,float,max,min,sign,smoothstep,sqrt,vec2,vec3}=THREE.TSL;
@@ -8304,14 +8322,14 @@ return mix( tint, tint.mul( 1.25 ).add( vec3( .034, .031, .018 ) ), ring.mul( sm
 return { lagoonPlantBands };
 }
 function lagoonRainNodes(bindings){
-const {Fn,If,abs,dot,exp,floor,fract,length,max,min,mix,select,sin,smoothstep,sqrt,vec2,vec3}=THREE.TSL;
+const {Fn,If,abs,clamp,dot,exp,floor,fract,length,max,min,mix,select,sin,smoothstep,sqrt,vec2,vec3}=THREE.TSL;
 const storm=bindings.uniform('uCloudStorm','vec3');
-const layer=bindings.uniform('uCloudLayer','vec4');
+const extent=bindings.uniform('uRainExtent','vec3');
 const local=bindings.uniform('uWeatherRainLocal','float');
 const rain=bindings.uniform('uWeatherRain','float');
 const weatherRainSpan=Fn(([eye,ray])=>{
 If(rain.lessThan(.002).or(eye.y.lessThan(-.01)),()=>lagoonReturn(0.));
-const radii=vec2(...weatherStormRadii);
+const radii=extent.xy;
 const q=eye.xz.sub(storm.xy).div(radii).toVar(),d=ray.xz.div(radii).toVar();
 const a=max(1e-8,dot(d,d)).toVar();
 const mid=dot(q,d).negate().div(a).toVar();
@@ -8319,13 +8337,18 @@ const hole=dot(q,q).oneMinus().add(a.mul(mid.mul(mid))).toVar();
 If(hole.lessThanEqual(0),()=>lagoonReturn(0.));
 const halfSpan=sqrt(hole.div(a)).toVar();
 const dy=select(ray.y.greaterThanEqual(0),max(.0001,ray.y),min(-.0001,ray.y));
-const hs=vec2(.01,layer.x).sub(eye.y).div(dy).toVar();
+const hs=vec2(.01,storm.z).sub(extent.z,eye.y).div(dy).toVar();
 const entry=max(0,max(mid.sub(halfSpan),min(hs.x,hs.y))).toVar();
 const exit=min(mid.add(halfSpan),max(hs.x,hs.y)).toVar();
 const span=max(0,exit.sub(entry));
-const p=q.add(d.mul(entry.add(exit).mul(.5))).toVar();
+const sampleDistance=entry.add(exit).mul(.5).toVar();
+const p=q.add(d.mul(sampleDistance)).toVar();
+const height=clamp(eye.y.add(ray.y.mul(sampleDistance),extent.z).div(storm.z),0,1).toVar();
+const taper=mix(1,.72,height).toVar();
+const density=smoothstep(.04,1,dot(p,p).div(taper.mul(taper))).oneMinus()
+.mul(smoothstep(0,.16,height),smoothstep(.78,1,height).mul(.7).oneMinus());
 const strips=sin(p.x.mul(63).add(p.y.mul(50)).add(sin(p.y.mul(13)).mul(2))).mul(.18).add(.82);
-const optical=span.mul(.022).mul(rain).mul(strips).mul(dot(p,p).mul(.40).oneMinus());
+const optical=span.mul(.014,rain,strips,density);
 return exp(optical.negate()).oneMinus().mul(.88);
 },{eye:'vec3',ray:'vec3',return:'float'});
 const weatherRainCurtain=Fn(([eye,ray,color,night])=>
@@ -9262,7 +9285,7 @@ return shade();
 function lagoonSandFragmentNodes(bindings, shared){
 const { Discard, Fn, If, abs, add, cameraPosition, clamp, dFdx, dFdy, div, dot, exp, float, floor, fract, ivec2, length, max, min, mix, mod, mul, normalGeometry, normalize, refract, select, sin, smoothstep, sqrt, sub, vec2, vec3, vec4 } = THREE.TSL;
 const { lagoonEncode, lagoonTone, lagoonAtmosphereFog, atmosphereSkyRadiance, vnoise, fbm, distantWater, lagoonGround, weatherRainCurtain, lagoonIOR, lagoonColumnColor, lagoonAirFresnel, lagoonCloudLight, planktonLight, planktonColor, lagoonProjectedSun, reefSeamUV, lagoonSunVisibility, lagoonSkyVisibility, reefApronPigment, sandNormal, sandGlintGate, sandGlints, sandColorAt, sandDetail, sunBorder, sunWorldShift } = shared;
-const {lagoonOceanGrazing}=shared;
+const {lagoonOceanGrazing,lagoonCloudSkyLight}=shared;
 const normal = normalGeometry;
 const meadow=bindings.uniform('uMeadowFlow','texture'),meadowBounds=bindings.uniform('uLagoonMeadowBounds','vec3');
 const lightSlope=bindings.uniform('uLightSlope','vec4'),lightReady=bindings.uniform('uLightMapReady','float');
@@ -9382,7 +9405,7 @@ const aboveDay = float( sub( 1.0, uDive ).mul( sub( 1.0, uNight ) ).mul( sub( 1.
 const cloudLight = float( lagoonCloudLight( vW, uSun, uTime, uNight ) );
 const canopyUV=vW.xz.add(lightSlope.zw.mul(.12)).sub(meadowBounds.xy).div(meadowBounds.z);
 const broadCanopy=meadow.sample(canopyUV).b.mul(shared.lagoonNearShadowAt(vW).oneMinus()).mul(lightReady);
-const sunVisibility=lagoonSunVisibility(vW,bedNormal).mul(broadCanopy.oneMinus()),skyVisibility=lagoonSkyVisibility(vW,bedNormal);
+const sunVisibility=lagoonSunVisibility(vW,bedNormal).mul(broadCanopy.oneMinus()),skyVisibility=lagoonSkyVisibility(vW,bedNormal).mul(lagoonCloudSkyLight(vW.xz,uNight));
 const offsetCaustic=bedNormal.sub(flatBedNormal).mul(.045);
 const traceTexel=HAND_SAND.cell/(HAND_SAND.tile-2*HAND_SAND.border);
 const footprintCaustic=max(traceTexel,grainFootprint).mul(.85);
@@ -10332,7 +10355,7 @@ vec3 openOcean(vec3 ray,float distanceToSea,vec3 air,vec3 sun,vec3 sunColor,floa
     sky=mix(air,sky,smoothstep(0.,.012,reflected.y));
   }
   vec3 day=mix(vec3(${LAGOON_DEEP_REFLECTANCE}),vec3(${LAGOON_GRAZING_REFLECTANCE}),lagoonOceanGrazing(meanCos));
-  vec3 deep=mix(day,vec3(.004,.012,.030),night)*uAtmosSurfaceLight;
+  vec3 deep=mix(day,vec3(.004,.012,.030),night)*uAtmosSurfaceLight*lagoonCloudSkyLight(p,night);
   vec3 ocean=mix(deep,sky,fresnel);
   // Reflect the sun from unresolved short waves around the long-wave normal.
   if(night<.995&&sun.y>0.){
@@ -10341,7 +10364,8 @@ vec3 openOcean(vec3 ray,float distanceToSea,vec3 air,vec3 sun,vec3 sunColor,floa
     vec3 halfVector=sun-ray;
     vec2 mismatch=slope+halfVector.xz/max(.18,halfVector.y);
     float glint=max(0.,1.-dot(mismatch,mismatch)/width);
-    ocean+=2.2*sunColor*((1.-night)*smoothstep(.025,.25,sun.y)*glint*glint*core/width);
+    if(glint>0.)ocean+=2.2*sunColor*((1.-night)*smoothstep(.025,.25,sun.y)*glint*glint*core/width)
+      *lagoonCloudLight(vec3(p.x,0.,p.y),sun,t,night);
   }
   return mix(lagoonOffshoreFoam(ocean,p,uAtmosSurfaceLight),air,haze);
 }
@@ -10495,14 +10519,15 @@ const canRain=environment.enabled&&(!environment.fixed||environment.fixed==='squ
 let area=0,rainfall=0;
 for(const cloud of entities){
 const lifetime=(t+cloud.offset)/cloud.life;
-const phase=cloud.shower?.51:lifetime-Math.floor(lifetime);
+const shower=cloud.shower?environment.shower:null;
+const phase=cloud.shower?(shower?.phase??.51):lifetime-Math.floor(lifetime);
 const variation=cloud.shower?.5:hash2(cloud.offset,Math.floor(lifetime));
 const growth=weatherEase(phase/.30)*(1-weatherEase((phase-.68)/.32));
 const row=streets[cloud.lane];
 const uplift=cloud.island?.045+(.48+(cloud.lagoon??0))*afternoon:.14*row.humidity;
 const background=.18+environment.coverage*.61+uplift+.15*dayLight-.26*cloud.source;
-const moisture=weatherUnit(cloud.shower?environment.wet*1.1:background+environment.wet*.18);
-const rain=Number(canRain)*weatherEase((moisture-cloudRainThreshold)/.28)*weatherEase((phase-.31)/.18)*
+const moisture=weatherUnit(cloud.shower?environment.wet*1.1:background);
+const rain=Number(canRain&&cloud.shower)*weatherEase((moisture-cloudRainThreshold)/.28)*weatherEase((phase-.31)/.18)*
 (1-weatherEase((phase-.70)/.24));
 const along=cloud.along+displacement+28*(variation-.5);
 const travel=along-cloudStreetPeriod*Math.floor((along+cloudStreetPeriod*.5)/cloudStreetPeriod);
@@ -10522,9 +10547,10 @@ const pocket=row ? .80+.37*(.5+.5*Math.sin(travel*.0033+row.phase)) : 1.57-.67*c
 const maturity=weatherEase((phase-.19)/.26)*(1-weatherEase((phase-.66)/.26));
 const updraft=cloud.tower**1.22*maturity*weatherEase((cloud.water-.20)/.49)*(1-cloud.wake);
 const radius=cloud.radius*pocket*(.93+.23*dayLight)+84*rain;
-const alongRadius=cloud.shower?weatherStormRadii[0]:radius*(.54+.62*growth);
-const acrossRadius=cloud.shower?weatherStormRadii[1]:alongRadius*(.56+.31*cloud.aspect);
-const rise=(environment.thickness+alongRadius*(.26+.32*cloud.height))*(.48+.85*growth);
+const alongRadius=cloud.shower?(shower?.radii??weatherStormRadii)[0]:radius*(.54+.62*growth);
+const acrossRadius=cloud.shower?(shower?.radii??weatherStormRadii)[1]:alongRadius*(.56+.31*cloud.aspect);
+const thickness=cloud.shower?weatherPresets.squall.thickness:environment.thickness;
+const rise=(thickness+alongRadius*(.26+.32*cloud.height))*(.48+.85*growth);
 const convection=.55+.45*dayLight+(cloud.island?.42*afternoon*(1-cloud.wake*.75):0);
 const depth=rise*(.64+.80*cloud.tower)*convection+3.6*alongRadius*updraft+rain*38;
 const broadBase=depth/(2*cloudTowerAspect);
@@ -10542,7 +10568,7 @@ return {coverage:weatherUnit(area/32e6),rainfall};
 }
 };
 }
-function packCloudNodes(drawables,table,eye,groundLight,windX=1,windZ=0){
+function packCloudNodes(drawables,table,eye,groundLight,windX=1,windZ=0,earthDrop=()=>0){
 let count=0;
 function pack(clouds){
 const row=count++;
@@ -10551,7 +10577,8 @@ for(const c of clouds){
 const extentX=Math.hypot(windX*c.rx,windZ*c.rz),extentZ=Math.hypot(windZ*c.rx,windX*c.rz);
 minX=Math.min(minX,c.worldX-extentX);maxX=Math.max(maxX,c.worldX+extentX);
 minZ=Math.min(minZ,c.worldZ-extentZ);maxZ=Math.max(maxZ,c.worldZ+extentZ);
-minY=Math.min(minY,c.base);maxY=Math.max(maxY,c.top);
+const drop=earthDrop(Math.hypot(c.worldX,c.worldZ));
+minY=Math.min(minY,c.base-drop);maxY=Math.max(maxY,c.top-drop);
 }
 if(clouds.length>1){
 const axis=maxX-minX>maxZ-minZ?'worldX':'worldZ';
@@ -10566,6 +10593,7 @@ const a=leaf?[leaf.rx,leaf.rz,leaf.crown,leaf.edgeErosion]:[0,0,0,0];
 const b=leaf?[leaf.lean,leaf.tower,leaf.crownCount,leaf.development]:[0,0,0,0];
 const ground=leaf?groundLight(leaf):[0,0,0,0,0,0,0,0];
 table.set([minX,minY,minZ,count,maxX,maxY,maxZ,leaf?.water??0,...a,...b,...ground],row*4*cloudNodeTexels);
+if(leaf)table[row*4*cloudNodeTexels+19]=leaf.rain??0;
 }
 if(drawables.length)pack(drawables);
 return count;
@@ -10593,9 +10621,12 @@ function cloudRimDensity(distance,breakup){
 const width=weatherMix(...cloudRimWidth,breakup);
 return weatherEase((distance-cloudRimStart)/width)**2;
 }
-function cloudRainFootprint(x,z,cloud){
+function cloudFootprint(x,z,cloud){
 const u=(x-cloud.worldX)/cloud.rx,v=(z-cloud.worldZ)/cloud.rz;
-return cloud.rain*(1-weatherEase((u*u+v*v-.04)/.96));
+return 1-weatherEase((u*u+v*v-.04)/.96);
+}
+function cloudRainFootprint(x,z,cloud){
+return cloud.rain*cloudFootprint(x,z,cloud);
 }
 function cloudShadowDensity(x,z,y,cloud){
 const q=(x-.28*cloud.lean*y*y)*weatherMix(1.12,.84,weatherEase((x+.4)/1.02));
@@ -10625,10 +10656,10 @@ if(!cast&&rain===0)continue;
 const ex=Math.max(rain?rx:0,Math.hypot(windX*rx,windZ*rz));
 const ez=Math.max(rain?rz:0,Math.hypot(windZ*rx,windX*rz));
 const bottomX=x-base*ax,topX=x-top*ax,bottomZ=z-base*az,topZ=z-top*az;
-const minX=Math.max(0,Math.floor((Math.min(rain?x:bottomX,bottomX,topX)-ex-originX)*scale));
-const maxX=Math.min(size-1,Math.floor((Math.max(rain?x:bottomX,bottomX,topX)+ex-originX)*scale));
-const minZ=Math.max(0,Math.floor((Math.min(rain?z:bottomZ,bottomZ,topZ)-ez-originZ)*scale));
-const maxZ=Math.min(size-1,Math.floor((Math.max(rain?z:bottomZ,bottomZ,topZ)+ez-originZ)*scale));
+const minX=Math.max(0,Math.floor((Math.min(x,bottomX,topX)-ex-originX)*scale));
+const maxX=Math.min(size-1,Math.floor((Math.max(x,bottomX,topX)+ex-originX)*scale));
+const minZ=Math.max(0,Math.floor((Math.min(z,bottomZ,topZ)-ez-originZ)*scale));
+const maxZ=Math.min(size-1,Math.floor((Math.max(z,bottomZ,topZ)+ez-originZ)*scale));
 const optical=cloudOpticalExtinction*water*(top-base)/(cloudShadowStrata*vertical);
 for(let j=minZ;j<=maxZ;j++)for(let i=minX;i<=maxX;i++){
 const wx=originX+(i+.5)/scale,wz=originZ+(j+.5)/scale,pixel=4*(j*size+i);
@@ -10642,6 +10673,8 @@ if(Math.abs(along)<1.12&&Math.abs(across)<1.12)density+=cloudShadowDensity(along
 }
 const transmission=1-daylight*(1-Math.exp(-optical*density));
 pixels[pixel]=Math.round(pixels[pixel]*transmission);
+const cover=water*cloudFootprint(wx,wz,cloud);
+pixels[pixel+2]=Math.round(pixels[pixel+2]*(1-.28*cover));
 }
 if(rain>0)pixels[pixel+1]=Math.max(pixels[pixel+1],Math.round(255*cloudRainFootprint(wx,wz,cloud)));
 }
@@ -10665,6 +10698,8 @@ overcast:[24,38,35,0,3],
 squall:  [51,45,4,0,0]
 };
 const weatherStormRadii=[93,72];
+const weatherOffshoreRadii=[260,190];
+const weatherRainRate=(45/1000)/3600; // 45 mm/h at full shower intensity.
 const weatherKinds=Object.keys(weatherPresets);
 const weatherSecondsPerMinute=3;
 const weatherBlendMinutes=6;
@@ -10691,14 +10726,29 @@ return {fixed:weatherName(params.get('weather')),seed:/^\d+$/.test(seed??'')?Num
 function weatherState(source,target,blend,out){
 for(const key of Object.keys(source))out[key]=weatherMix(source[key],target[key],blend);
 }
+function weatherShower(t,start,end,wx,wz,side,fixed){
+const phase=fixed?.51:weatherUnit((t-start)/Math.max(1,end-start));
+const along=fixed?-84:weatherMix(-4300,1920,phase);
+return {x:along*wx-side*wz-13,z:along*wz+side*wx+8,phase,
+radii:fixed?weatherStormRadii:weatherOffshoreRadii};
+}
+function weatherWindAt(state,x,z,t){
+const {start,end,side,active}=state.showerTrack;
+const cell=weatherShower(t,start,end,state.windX/state.speed,state.windZ/state.speed,side,state.fixed);
+const gust=state.enabled&&active?weatherEase((cell.phase-.17)/.30)*(1-weatherEase((cell.phase-.71)/.22))*
+(1-weatherEase(Math.hypot((x-cell.x)/620,(z-cell.z)/480))):0;
+const scale=1+.45*gust;
+return {windX:state.windX*scale,windZ:state.windZ*scale,speed:state.speed*scale,swell:null};
+}
 function makeLagoonWeather({seed,fixed,enabled=true,time=0}){
 const random=weatherRandom(seed);
 const heading=-.52+(random()-.5)*.8;
 const windX=Math.cos(heading),windZ=Math.sin(heading);
 const stormSide=(random()-.5)*30;
+const ambient=name=>weatherPresets[!fixed&&name==='squall'?'cumulus':name];
 let kind=fixed||'clear',previous=kind,entered=time,stormStart=time;
 const duration=name=>weatherMix(...weatherMinutes[name],random())*weatherSecondsPerMinute;
-let until=time+duration(kind),last=time,offset=0;
+let until=time+duration(kind),stormEnd=until,last=time,offset=0;
 let enabledWeight=Number(enabled),weightFrom=enabledWeight,changed=time;
 const metrics={},state={};
 function next(day){
@@ -10724,18 +10774,20 @@ offset+=distance(last,until);
 last=until;entered=until;
 const upcoming=next(day);
 previous=kind;kind=upcoming;
-if(kind==='squall')stormStart=entered;
 until=entered+duration(kind);
+if(kind==='squall'){stormStart=entered;stormEnd=until;}
 }
 offset+=distance(last,now);last=now;
 const blend=weatherEase((now-entered)/(weatherBlendMinutes*weatherSecondsPerMinute));
-weatherState(weatherPresets[previous],weatherPresets[kind],blend,metrics);
+weatherState(ambient(previous),ambient(kind),blend,metrics);
+metrics.wet=weatherMix(weatherPresets[previous].wet,weatherPresets[kind].wet,blend);
+metrics.speed=weatherMix(weatherPresets[previous].speed,weatherPresets[kind].speed,blend);
 if(isEnabled!==enabled){weightFrom=enabledWeight;enabled=isEnabled;changed=now;}
 enabledWeight=weatherMix(weightFrom,Number(enabled),weatherEase((now-changed)/weatherToggleSeconds));
 weatherState(weatherPresets.clear,metrics,enabledWeight,state);
-const along=fixed?-84:-185+(now-stormStart)*3.2;
-state.stormX=along*windX-stormSide*windZ-13;
-state.stormZ=along*windZ+stormSide*windX+8;
+state.showerTrack={start:stormStart,end:stormEnd,side:stormSide,active:kind==='squall'};
+state.shower=weatherShower(now,stormStart,stormEnd,windX,windZ,stormSide,fixed);
+state.stormX=state.shower.x;state.stormZ=state.shower.z;
 state.windX=windX*state.speed;state.windZ=windZ*state.speed;
 state.driftX=windX*offset;state.driftZ=windZ*offset;
 state.kind=enabledWeight>0?kind:'clear';
@@ -10813,7 +10865,9 @@ uCloudMap:{value:weatherTexture},uCloudStrength:{value:1},
 uCloudNodes:{value:cloudNodesTexture},uCloudSurface:{value:cloudSurfaceTexture},uCloudDetail:{value:cloudDetailTexture},
 uCloudSurfaceFrame:{value:new THREE.Vector3()},uCloudWind:{value:new THREE.Vector2(1,0)},uCloudNodeCount:{value:0},uCloudSteps:{value:10},
 uCloudLayer:{value:new THREE.Vector4()},uCloudDrift:{value:new THREE.Vector2()},
-uCloudStorm:{value:new THREE.Vector3()},uCloudSkyTop:{value:new THREE.Vector3()},uCloudSkyHorizon:{value:new THREE.Vector3()},uWeatherRain:{value:0},uWeatherRainLocal:{value:0}
+uCloudStorm:{value:new THREE.Vector3()},uRainExtent:{value:new THREE.Vector3()},
+uCloudStormShadow:{value:new THREE.Vector4()},uCloudSkyTop:{value:new THREE.Vector3()},
+uCloudSkyHorizon:{value:new THREE.Vector3()},uWeatherRain:{value:0},uWeatherRainLocal:{value:0}
 };
 const GLSL_LAGOON_CLOUDS=`
 uniform sampler2D uCloudMap,uCloudNodes,uCloudSurface;
@@ -10823,20 +10877,34 @@ uniform vec2 uCloudWind;
 uniform int uCloudNodeCount,uCloudSteps;
 uniform float uCloudStrength,uWeatherRain,uWeatherRainLocal;
 uniform vec2 uCloudDrift;
-uniform vec3 uCloudStorm;
+uniform vec3 uCloudStorm,uRainExtent;
+uniform vec4 uCloudStormShadow;
 uniform vec3 uCloudSkyTop,uCloudSkyHorizon;
 uniform vec4 uCloudLayer; // base, thickness, coverage threshold, sheet weight
 vec2 weatherFieldUV(vec2 worldXZ){
   return (worldXZ-uCloudDrift)/${weatherTileMetres}.0+vec2(.342,.613);
+}
+vec3 lagoonCloudSurface(vec2 atSurface){
+  vec2 uv=(atSurface-uCloudSurfaceFrame.xy)/uCloudSurfaceFrame.z;
+  vec2 edge=min(uv,1.-uv);
+  float border=min(edge.x,edge.y);
+  if(border>=.03125)return texture2D(uCloudSurface,uv).rgb;
+  vec2 p=(atSurface-uCloudStorm.xy)/uRainExtent.xy;
+  vec2 s=(atSurface-uCloudStormShadow.xy)/uRainExtent.xy;
+  float cover=1.-smoothstep(.04,1.,dot(p,p)),shadow=1.-smoothstep(.04,1.,dot(s,s));
+  vec3 offshore=vec3(1.-shadow*uCloudStormShadow.z,cover*uCloudStormShadow.w,1.-.28*cover*uCloudStormShadow.w);
+  if(border<=0.)return offshore;
+  return mix(offshore,texture2D(uCloudSurface,uv).rgb,smoothstep(0.,.03125,border));
+}
+float lagoonCloudSkyLight(vec2 xz,float night){
+  return mix(1.,lagoonCloudSurface(xz).b,(1.-night)*uCloudStrength);
 }
 float lagoonCloudLight(vec3 point,vec3 sun,float t,float night){
   float daylight=(1.-night)*uCloudStrength;
   if(daylight<=.001||sun.y<=.025)return 1.;
   vec3 waterRay=refract(-sun,vec3(0.,1.,0.),1./1.333);
   vec2 atSurface=point.xz+waterRay.xz*(max(-point.y,0.)/waterRay.y)-sun.xz*(max(point.y,0.)/sun.y);
-  vec2 uv=(atSurface-uCloudSurfaceFrame.xy)/uCloudSurfaceFrame.z;
-  if(any(lessThan(uv,vec2(0.)))||any(greaterThan(uv,vec2(1.))))return 1.;
-  vec2 effects=texture2D(uCloudSurface,uv).rg;
+  vec2 effects=lagoonCloudSurface(atSurface).rg;
   return mix(1.,effects.r,daylight)*(1.-effects.g*.38);
 }
 // HG is normalized relative to isotropic scattering. These few orders reuse
@@ -10935,6 +11003,7 @@ vec4 lagoonCloudVolume(vec3 eye,vec3 ray,vec3 sun,vec3 solar){
     vec4 form=texelFetch(uCloudNodes,ivec2(3,node-1),0);
     vec4 cloudShape=vec4(shape.zw,form.xy);
     vec3 bounce=cloudGroundRadiance(node-1,sun,solar);
+    float rainLoad=texelFetch(uCloudNodes,ivec2(4,node-1),0).w;
     vec3 centre=vec3(.5*(high.x+low.x),low.y,.5*(high.z+low.z));
     vec3 axes=vec3(shape.x,high.y-low.y,shape.y);
     vec3 lightOffset=cloudLocal(centre+sun*(.35*axes.y),centre,axes);
@@ -10959,7 +11028,8 @@ vec4 lagoonCloudVolume(vec3 eye,vec3 ray,vec3 sun,vec3 solar){
       vec3 diffuse=mix(uCloudSkyTop*.31+uCloudSkyHorizon*.15,uCloudSkyTop*1.35,smoothstep(.03,.80,p.y));
       vec3 direct=solar*((.60+.24*powder)*weatherCloudSunScatter(mu,depth));
       float fromBelow=(1.-smoothstep(.05,.56,p.y))*exp(-.30*${cloudOpticalExtinction}*axes.y*p.y*density);
-      radiance+=transmission*alpha*(diffuse+direct+bounce*fromBelow);
+      float rainShadow=exp(-1.6*rainLoad*(1.-smoothstep(.06,.68,p.y)));
+      radiance+=transmission*alpha*(rainShadow*(diffuse+direct)+bounce*fromBelow);
       transmission*=1.-alpha;
     }
   }
@@ -11012,7 +11082,7 @@ vec3 lagoonCloudReflection(vec3 eye,vec3 ray,vec3 air,vec3 sun,vec3 solar,float 
 }
 float weatherRainSpan(vec3 eye,vec3 ray){
   if(uWeatherRain<.002||eye.y<-.01)return 0.;
-  vec2 radii=vec2(${weatherStormRadii.map(n=>n.toFixed(1)).join(',')});
+  vec2 radii=uRainExtent.xy;
   vec2 q=(eye.xz-uCloudStorm.xy)/radii,d=ray.xz/radii;
   float a=max(1e-8,dot(d,d));
   float mid=-dot(q,d)/a;
@@ -11020,13 +11090,18 @@ float weatherRainSpan(vec3 eye,vec3 ray){
   if(hole<=0.)return 0.;
   float halfSpan=sqrt(hole/a);
   float dy=ray.y>=0.?max(.0001,ray.y):min(-.0001,ray.y);
-  vec2 hs=(vec2(.01,uCloudLayer.x)-eye.y)/dy;
+  vec2 hs=(vec2(.01,uCloudStorm.z)-uRainExtent.z-eye.y)/dy;
   float entry=max(0.,max(mid-halfSpan,min(hs.x,hs.y)));
   float exit=min(mid+halfSpan,max(hs.x,hs.y));
   float span=max(0.,exit-entry);
-  vec2 p=q+d*(entry+exit)*.5;
+  float sampleDistance=(entry+exit)*.5;
+  vec2 p=q+d*sampleDistance;
+  float height=clamp((eye.y+ray.y*sampleDistance+uRainExtent.z)/uCloudStorm.z,0.,1.);
+  float taper=mix(1.,.72,height);
+  float density=(1.-smoothstep(.04,1.,dot(p,p)/(taper*taper)))
+    *smoothstep(0.,.16,height)*(1.-.7*smoothstep(.78,1.,height));
   float strips=.82+.18*sin(63.*p.x+50.*p.y+2.*sin(13.*p.y));
-  return .88*(1.-exp(-.022*span*uWeatherRain*strips*(1.-.40*dot(p,p))));
+  return .88*(1.-exp(-.014*span*uWeatherRain*strips*density));
 }
 vec3 weatherRainCurtain(vec3 eye,vec3 ray,vec3 color,float night){
   return mix(color,vec3(.31,.38,.45)*mix(1.,.12,night),weatherRainSpan(eye,ray));
@@ -11078,7 +11153,7 @@ const atmosphereLightFade=.24;
 const atmosphereHorizonAngle=Math.PI/2+Math.acos(atmospherePlanet.ground/atmospherePlanet.eye);
 let atmosphereSolarElevation=0;
 function atmosphereBakeKey(solarElevation,weather){
-const mie=.18+weather.coverage*.35+weather.sheet*1.35+weather.wet*.45;
+const mie=.18+weather.coverage*.35+weather.sheet*1.35+(weather.regional?0:weather.wet)*.45;
 const aerosol=Math.round(mie/atmosphereAerosolStep);
 const elevation=Math.round(solarElevation*180/Math.PI/atmosphereSolarStep);
 return {aerosol,elevation,mie:aerosol*atmosphereAerosolStep,
@@ -12912,6 +12987,8 @@ float lagoonSkyVisibility(vec3 p,vec3 n){
 `;
 const lagoonFoamHalfLife=3;
 const lagoonWaterDensity=1025;
+const lagoonRainPoreDepth=.00003;
+const lagoonRainDryTime=lagoonRainPoreDepth*1000*2.45e6/200;
 const lagoonFoamStability=1; // effective surfactant level relative to lagoon water
 const lagoonAirReleaseTime=1.65;
 function lagoonBubbleDiameter(power,mixingDepth){
@@ -12976,7 +13053,7 @@ let nextH=depth.slice(), nextX=qx.slice(), nextZ=qz.slice();
 let foam=new Float32Array(count), nextFoam=foam.slice();
 let air=foam.slice(),nextAir=foam.slice();
 const diameter=foam.slice().fill(.014),mixDepth=foam.slice();
-const moisture=foam.slice(), dissipation=new Float64Array(count);
+const moisture=foam.slice(),rainWetness=foam.slice(),dissipation=new Float64Array(count);
 const outside={level:0,vx:0,vz:0}, ambient={vx:0,vz:0};
 const breakingFront=new Float32Array(count);
 const entrained={};
@@ -13053,7 +13130,7 @@ const i=iz*nx+ix, east=ix+1<nx?1:0, south=iz+1<nz?nx:0;
 return (1-fz)*((1-fx)*field[i]+fx*field[i+east])
 +fz*((1-fx)*field[i+south]+fx*field[i+south+east]);
 }
-function step(dt,wind) {
+function step(dt,wind,rainRate) {
 nextX.set(qx); nextZ.set(qz); dissipation.fill(0);
 drain.fill(0);impactX.fill(0);impactZ.fill(0);
 function faces(measure){
@@ -13069,8 +13146,15 @@ faces(true);
 lagoonLimitOutflow(depth,drain,fraction,nextH);
 faces(false);
 const decay=2**(-dt/(lagoonFoamHalfLife*lagoonFoamStability)), drying=Math.exp(-dt*(.075+.05*(wind?.sun??.7)+.007*(wind?.speed??0)));
+const rainDrying=Math.exp(-dt/lagoonRainDryTime);
 for(let i=0;i<count;i++){
 const h=nextH[i];
+const rain=rainRate&&bed[i]>0&&!rock?.[i]?rainRate[i]:0;
+if(rain>0){
+const wetting=rain/lagoonRainPoreDepth;
+const rate=wetting+1/lagoonRainDryTime;
+rainWetness[i]+=(wetting/rate-rainWetness[i])*(-Math.expm1(-rate*dt));
+}else if(rainWetness[i])rainWetness[i]*=rainDrying;
 moisture[i]=Math.max(Math.min(1,h/.018),moisture[i]*drying);
 if(h<=film){
 nextX[i]=nextZ[i]=breakingFront[i]=nextAir[i]=mixDepth[i]=0;
@@ -13150,10 +13234,10 @@ for(let i=0;i<count;i++){
 forcedCell(i,dt);depth[i]=forcedH;qx[i]=forcedX;qz[i]=forcedZ;
 }
 }
-step(dt,wind); remaining-=dt;
+step(dt,wind,rainRate); remaining-=dt;
 }
 }
-return {advance,fields:()=>({depth,qx,qz,foam,moisture,breakingFront,dissipation,air,diameter,mixDepth,elapsed})};
+return {advance,fields:()=>({depth,qx,qz,foam,moisture,rainWetness,breakingFront,dissipation,air,diameter,mixDepth,elapsed})};
 }
 const lagoonIncidentBands=[
 lagoonWaveBand(5.7,.34,-.24,-1,.3),
@@ -13161,10 +13245,10 @@ lagoonWaveBand(4.4,.15,.37,-1,2.1),
 lagoonWaveBand(3.1,.07,-.48,-1,4.6)
 ];
 function lagoonWindAt(x,z,time){
-const w=typeof lagoonWeatherState==='undefined'?null:lagoonWeatherState;
-const sun=typeof SUN_DIR==='undefined'?1:Math.max(0,SUN_DIR.y);
-const rain=w?.wet?(px,pz)=>cloudSurfaceSample(px,pz,1)*.03/3600:null;
-return {x:w?.windX??0,z:w?.windZ??0,sun:sun*(1-(w?.shade??0)),rain};
+const {windX,windZ}=sampleLagoonWind(x,z,time);
+const sun=Math.max(0,SUN_DIR.y);
+return {x:windX,z:windZ,sun:sun*(1-lagoonWeatherState.shade),
+rain:lagoonWeatherState.raining?sampleLagoonRainRate:null};
 }
 function lagoonSeaWind(wind){
 const speed=Math.hypot(wind.x,wind.z),stress=1.225*.0013*speed;
@@ -13479,12 +13563,12 @@ drift:flowAt && ((i,out)=>{out.vx=meanX[i];out.vz=meanZ[i];})
 });
 const rgba=new Float32Array(nx*nz*4);
 function publish(){
-const {depth,foam,moisture,elapsed}=motion.fields();
+const {depth,foam,moisture,rainWetness,elapsed}=motion.fields();
 for(let i=0;i<depth.length;i++){
 rgba[4*i]=bed[i]+depth[i];
 rgba[4*i+1]=depth[i];
 rgba[4*i+2]=foam[i];
-rgba[4*i+3]=moisture[i];
+rgba[4*i+3]=Math.max(moisture[i],rainWetness[i]);
 }
 for(const {k,local,point} of overlap){
 const sea=lagoonSwellHeightAt(point,startTime+elapsed);
@@ -16169,7 +16253,7 @@ fragmentShader:`
         float broadCanopy=texture2D(uMeadowFlow,canopyUV).b;
         float nearShadow=lagoonNearWeight(lagoonLightProjection(vW,uLightSlope));
         sunVisibility*=1.-broadCanopy*(1.-nearShadow)*uLightMapReady;
-        float skyVisibility=lagoonSkyVisibility(vW,bedNormal);
+        float skyVisibility=lagoonSkyVisibility(vW,bedNormal)*lagoonCloudSkyLight(vW.xz,uNight);
         vec3 causticOffset=(bedNormal-flatBedNormal)*.045;
         float traceTexel=${HAND_SAND.cell/(HAND_SAND.tile-2*HAND_SAND.border)};
         float causticFootprint=.85*max(traceTexel,grainFootprint);
@@ -23330,6 +23414,7 @@ function updateDiveEnv(dt,t){
 const weatherShade=lagoonWeatherState.shade*(1-nightK);
 updateWeatherRain(t,lagoonWeatherState);
 const rain=cloudShadowUniforms.uWeatherRainLocal.value;
+const broadRain=lagoonWeatherState.regional?0:rain;
 const visibility=lerp(lagoonWeatherState.fogFar,111,rain);
 lagoonAtmosphereUniforms.uAtmosAir.value.set(atmosphereWeatherExtinction(visibility),lerp(180,45,weatherShade+rain*.28));
 lagoonAtmosphereUniforms.uAtmosDive.value=uwFactor;
@@ -23342,7 +23427,7 @@ updateLagoonSkyLight(day,weatherShade);
 sun.color.copy(atmosphereIrradiance.direct).multiplyScalar(day).lerp(moonIlluminance,twilightLighting.moon);
 const solarPeak=Math.max(sun.color.r,sun.color.g,sun.color.b);
 sun.intensity=2.0*lagoonLightScale*solarPeak*lerp(1,.82,uwFactor)
-*(1-.69*weatherShade)*(1-.26*rain)*lerp(1,.34,nightK);
+*(1-.69*weatherShade)*(1-.26*broadRain)*lerp(1,.34,nightK);
 if(solarPeak>.0001)sun.color.multiplyScalar(1/solarPeak);
 skyMat.uniforms.uSunCol.value.copy(sun.color);
 atmosphericSurfaceColor.setRGB(1.,.98,.96).lerp(sun.color,day*.19).lerp(nightAmbient,nightK*.93);
@@ -26557,7 +26642,7 @@ for(const seat of reefSeats){
 if(!seat.mesh||!['plate','massive','brain','finger'].includes(seat.family)||
 seat.width<.56||seat.h+seat.coralHeight>-1.25||seat.h<-3.7||t-seat.growthBirth<4||
 algaePatches.some(p=>Math.hypot(p.seat.x-seat.x,p.seat.z-seat.z)<2.7))continue;
-const wet=rain?weatherRainAt(seat.x,seat.z,rain):0;
+const wet=rain?cloudSurfaceSample(seat.x,seat.z,1):0;
 const flow=lagoonEcologyFlow(seat.x,seat.z);
 const rank=.8*seat.width+2.3*wet-.6*Math.hypot(flow.vx,flow.vz)+.22*hash2(seat.x,seat.z+t*.015);
 candidates.push({seat,rank});
@@ -30598,9 +30683,14 @@ const weatherClouds=makeCloudEntities(weatherParams.seed,sampleLagoonWorld);
 const cloudSurfaceFrame=new THREE.Vector3(-512,-1024,1792);
 const cloudClockStep=.25;
 const cloudTopologySun=new THREE.Vector3();
-let weatherCloudKey,weatherCloudStats,cloudCaster;
-let lagoonWeatherState;
+let weatherCloudKey,weatherCloudStats,cloudCaster,cloudRenderDirty=true;
+let lagoonWeatherState,regionalWeatherState;
 let activeWeatherClouds=[];
+let cloudVisibility={visible:0,reflection:0,culled:0,rainVisible:false};
+let renderedClouds=[];
+const cloudFrustum=new THREE.Frustum(),cloudViewMatrix=new THREE.Matrix4();
+const cloudPreviousView=new THREE.Matrix4(),cloudForward=new THREE.Vector3();
+const cloudBounds=new THREE.Sphere();
 const cloudGroundStep=40,cloudGroundGrid=new Map();
 const cloudGroundPigment=new THREE.Color();
 const cloudGroundTaps=cloudGroundDirections();
@@ -30652,10 +30742,10 @@ const exit=cloudWaterPath(cosine);
 const pigment=[red,green,blue];
 const skyWater=cloudWaterAlbedo(pigment,depth,deep,extinction,diffuseIn+exit);
 const sunWater=cloudWaterAlbedo(pigment,depth,deep,extinction,sunIn+exit);
-const beam=cloudSurfaceSample(x,z,0);
+const beam=cloudSurfaceSample(x,z,0),sky=cloudSurfaceSample(x,z,2);
 const scale=weight*lerp(1,cloudWaterBounceScale,smooth(.02,.35,depth));
 for(let n=0;n<3;n++){
-diffuse[n]+=scale*skyWater[n];
+diffuse[n]+=scale*skyWater[n]*sky;
 direct[n]+=scale*sunWater[n]*beam;
 }
 }
@@ -30679,37 +30769,95 @@ if(newProjection){
 paintCloudSurface(weatherClouds.entities,cloudSurfaceTexture.image.data,...cloudSurfaceFrame.toArray(),sun,wind.x,wind.y);
 cloudSurfaceTexture.needsUpdate=true;
 cloudTopologySun.copy(sun);
+if(cloudCaster){
+const {worldX:x,worldZ:z,base,top,water,rain}=cloudCaster;
+const height=(base+top)*.5/Math.max(.05,sun.y);
+const opacity=weatherEase((sun.y-.025)/.185)*(1-Math.exp(-cloudOpticalExtinction*water*(top-base)*.28));
+u.uCloudStormShadow.value.set(x-height*sun.x,z-height*sun.z,opacity,rain);
+}else u.uCloudStormShadow.value.set(0,0,0,0);
+cloudRenderDirty=true;
 }
-if(newProjection||cloudGroundDirty){
-u.uCloudNodeCount.value=packCloudNodes(activeWeatherClouds,cloudNodesTexture.image.data,camera.position,cloudGroundLight,wind.x,wind.y);
+}
+function updateCloudRenderSet(){
+camera.updateMatrixWorld();
+cloudViewMatrix.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+if(!cloudRenderDirty&&!cloudGroundDirty&&cloudViewMatrix.equals(cloudPreviousView))return;
+cloudPreviousView.copy(cloudViewMatrix);
+cloudFrustum.setFromProjectionMatrix(cloudViewMatrix,camera.coordinateSystem);
+camera.getWorldDirection(cloudForward);
+const u=cloudShadowUniforms,eye=camera.position,wind=u.uCloudWind.value;
+const sides=cloudFrustum.planes.slice(0,4);
+const counts={visible:0,reflection:0,culled:0,rainVisible:false};
+function classify(c,bottom){
+const drop=lagoonEarthDrop(Math.hypot(c.worldX,c.worldZ));
+cloudBounds.center.set(c.worldX,(c.top+bottom)*.5-drop,c.worldZ);
+cloudBounds.radius=Math.hypot(Math.max(c.rx,c.rz),(c.top-bottom)*.5);
+if(sides.every(plane=>plane.distanceToPoint(cloudBounds.center)>=-cloudBounds.radius))return 1;
+const dx=c.worldX-eye.x,dz=c.worldZ-eye.z,distance=Math.hypot(dx,dz);
+return distance<300||dx*cloudForward.x+dz*cloudForward.z>=-cloudBounds.radius-.20*distance?2:0;
+}
+const selected=activeWeatherClouds.filter(c=>{
+const bucket=classify(c,c.base);
+counts[bucket===1?'visible':bucket===2?'reflection':'culled']++;
+return bucket!==0;
+});
+counts.rainVisible=Boolean(cloudCaster&&classify(cloudCaster,0));
+u.uWeatherRain.value=counts.rainVisible?cloudCaster.rain:0;
+cloudVisibility=counts;
+if(cloudRenderDirty||cloudGroundDirty||selected.length!==renderedClouds.length||selected.some((c,i)=>c!==renderedClouds[i])){
+renderedClouds=selected;
+u.uCloudNodeCount.value=packCloudNodes([...selected],cloudNodesTexture.image.data,eye,cloudGroundLight,wind.x,wind.y,lagoonEarthDrop);
 cloudNodesTexture.needsUpdate=true;
+cloudRenderDirty=false;
 cloudGroundDirty=false;
 }
 }
 function cloudSurfaceSample(x,z,channel){
 const {x:ox,y:oz,z:span}=cloudSurfaceFrame,side=cloudSurfaceSize;
 const u=(x-ox)*side/span-.5,v=(z-oz)*side/span-.5;
-if(u<-.5||v<-.5||u>side-.5||v>side-.5)return 1-channel;
+const border=Math.min(u+.5,v+.5,side-.5-u,side-.5-v);
+let offshore=channel===1?0:1;
+if(border<2&&cloudCaster){
+const wet=cloudRainFootprint(x,z,cloudCaster);
+const {x:sx,y:sz,z:opacity}=cloudShadowUniforms.uCloudStormShadow.value;
+const shadow=cloudFootprint(x,z,{worldX:sx,worldZ:sz,rx:cloudCaster.rx,rz:cloudCaster.rz});
+offshore=channel===1?wet:1-(channel===0?opacity*shadow:.28*wet);
+}
+if(border<=0)return offshore;
 const i=Math.floor(u),j=Math.floor(v),pixels=cloudSurfaceTexture.image.data;
 const at=(a,b)=>pixels[4*(clamp(b,0,side-1)*side+clamp(a,0,side-1))+channel]/255;
-return lerp(lerp(at(i,j),at(i+1,j),u-i),lerp(at(i,j+1),at(i+1,j+1),u-i),v-j);
+const local=lerp(lerp(at(i,j),at(i+1,j),u-i),lerp(at(i,j+1),at(i+1,j+1),u-i),v-j);
+return border>=2?local:lerp(offshore,local,weatherEase(border/2));
 }
 function updateLagoonWeather(t){
 const state=weatherSimulation.update(t,timeOfDay,inputSettings.weatherChanges);
+regionalWeatherState=state;
+const offshore=state.kind==='squall'&&!state.fixed;
 updateCloudFields(t,state);
 const u=cloudShadowUniforms;
 u.uCloudLayer.value.set(state.base,state.thickness,.74-state.coverage*.64,state.sheet);
 u.uCloudDrift.value.set(state.driftX%weatherTileMetres,state.driftZ%weatherTileMetres);
 const stormX=cloudCaster?.worldX??state.stormX,stormZ=cloudCaster?.worldZ??state.stormZ;
-u.uCloudStorm.value.set(stormX,stormZ,weatherCloudStats.rainfall);
-u.uWeatherRain.value=weatherCloudStats.rainfall;
+u.uCloudStorm.value.set(stormX,stormZ,cloudCaster?.base??state.base);
+u.uRainExtent.value.set(cloudCaster?.rx??weatherStormRadii[0],cloudCaster?.rz??weatherStormRadii[1],
+lagoonEarthDrop(Math.hypot(stormX,stormZ)));
 u.uCloudSurfaceFrame.value.copy(cloudSurfaceFrame);
-lagoonWeatherState={...state,stormX,stormZ,coverage:weatherCloudStats.coverage,wet:weatherCloudStats.rainfall};
+const wet=cloudSurfaceSample(-13,8,1);
+const {shower,showerTrack,...background}=state;
+lagoonWeatherState={...background,stormX,stormZ,regional:offshore,showerPhase:shower.phase,
+raining:weatherCloudStats.rainfall>0,
+showerStage:offshore?weatherClouds.entities.at(-1).stage:null,
+coverage:offshore?state.coverage:weatherCloudStats.coverage,
+kind:offshore&&wet<.02?'cumulus':state.kind,wet:state.fixed?weatherCloudStats.rainfall:wet};
 }
+function sampleLagoonWind(x,z,t){return weatherWindAt(regionalWeatherState,x,z,t);}
+function sampleLagoonRainRate(x,z){return cloudSurfaceSample(x,z,1)*weatherRainRate;}
 updateLagoonWeather(timeU.value);
 Object.defineProperty(window,'lagoonWeather',{get:()=>Object.freeze({...lagoonWeatherState})});
 Object.defineProperty(window,'lagoonWeatherEffects',{value:Object.freeze({
-sample:(x,z)=>Object.freeze({solarTransmission:cloudSurfaceSample(x,z,0),rain:cloudSurfaceSample(x,z,1)})
+sample:(x,z)=>Object.freeze({solarTransmission:cloudSurfaceSample(x,z,0),rain:cloudSurfaceSample(x,z,1),
+skyTransmission:cloudSurfaceSample(x,z,2),rainRate:sampleLagoonRainRate(x,z)}),
+windAt:sampleLagoonWind,rainRateAt:sampleLagoonRainRate,visibility:()=>Object.freeze({...cloudVisibility})
 })});
 const weatherRainPhone=148,weatherRainDesktop=420;
 let weatherRainLines;
@@ -30793,6 +30941,7 @@ scene.add(screen);
 return {scene,eye,target};
 }
 function updateCloudView(){
+updateCloudRenderSet();
 const u=cloudViewUniforms,count=cloudShadowUniforms.uCloudNodeCount.value;
 if(cloudViewSupported===undefined){
 const gl=renderer.backend?.isWebGPUBackend?null:renderer.getContext();
