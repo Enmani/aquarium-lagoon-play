@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>泻湖水族馆 | v39.7</title>
-<meta name="lagoon-release" content="v39.7">
+<title>泻湖水族馆 | v39.8</title>
+<meta name="lagoon-release" content="v39.8">
 <style>
 :root{
   --glass-bg:rgba(249,253,252,.66);
@@ -6734,17 +6734,12 @@ return v;
 const baseTerrainH = Fn( ( [ p ] ) => {
 const x = float( p.x );
 const z = float( p.y.sub( mul( 4.4, fbmh( vec2( p.x.mul( 0.045 ).add( 1.7 ), 3.3 ) ).sub( 0.5 ) ).add( mul( 1.6, fbmh( vec2( p.x.mul( 0.13 ).add( 8.1 ), 6.2 ) ).sub( 0.5 ) ) ) ) );
-const depth = float( add( 0.35, mul( 1.5, smoothstep( - 12.0, 6.0, z ) ) ).add( mul( 2.8, smoothstep( 6.0, 24.0, z ) ) ) ).toVar();
-depth.addAssign( mul( 14.0, smoothstep( 24.0, 34.0, z ) ) );
-depth.addAssign( mul( 2.2, smoothstep( 20.0, 34.0, abs( x ) ) ) );
-const island = float( mul( 2.3, sub( 1.0, smoothstep( - 20.0, - 9.0, z ) ) ).mul( sub( 1.0, mul( 0.75, smoothstep( 16.0, 30.0, abs( x ) ) ) ) ) );
-const bank = float( sub( 1.0, smoothstep( - 16.0, - 9.0, z ) ) );
-const shelf = float( max( 0.0, mainlandShelf( x, z ) ) );
-const coast = float( sub( 1.0, smoothstep( 33.0, 55.0, shelf ) ) );
-const reef = float( shelf.add( mul( 1.8, sin( mul( .17, z ).add( .3 ) ) ) ).add( mul( 1.1, sin( mul( .43, z ).add( mul( .05, x ) ) ) ) ) );
-const h = float( island.mul( coast ).sub( depth.mul( sub( 1.0, bank.mul( coast ) ) ) ).sub( mul( 18.0, smoothstep( 31.0, 63.0, reef ) ) ) ).toVar();
-h.addAssign( mul( 0.22, fbmh( p.mul( 0.16 ).add( vec2( 7.3, 2.9 ) ) ).sub( 0.5 ) ).mul( smoothstep( 0.2, 1.2, abs( h ) ) ) );
-return min( h, mul( 0.06, smoothstep( 0.0, .34, h ) ) );
+const flank=max(0,mainlandShelf(x,z).sub(29));
+const d=z.add(15.5).add(smoothstep(14,32,abs(x)).mul(2)).add(flank.mul(flank).mul(.075));
+const sea=max(0,d);
+const bed=sea.negate().mul(float(.091).div(sea.div(80).add(1)).add(.009));
+const ledges=fbmh(vec2(x.mul(.84).add(6),z.mul(.055).add(3.8))).sub(.46).mul(.28,smoothstep(.4,.8,bed.negate()),smoothstep(24,56,d).oneMinus());
+return bed.add(ledges).add(min(d,0).mul(.1/SAND_PLAIN_Y).exp().oneMinus().mul(SAND_PLAIN_Y));
 }, { p: 'vec2', return: 'float' } );
 return { hash21h, vnoiseh, fbmh, baseTerrainH };
 }
@@ -6760,10 +6755,12 @@ const {Fn,vec2,clamp,min,max}=THREE.TSL;
 const tex=bindings.uniform('uWaveState','texture'),grid=bindings.uniform('uWaveGrid','vec4');
 const waterStateAt=Fn(([p])=>{
 const lo=vec2(-36,-20),hi=vec2(36,7),pad=vec2(16,24);
-const i=pad.add(clamp(p.sub(lo),0,hi.sub(lo)).div(grid.zw))
-.add(min(p.sub(lo),0).mul(pad).div(lo.add(72)))
-.add(max(p.sub(hi),0).mul(pad).div(hi.negate().add(72)));
-return tex.sample(i.add(.5).div(grid.xy.add(pad.mul(2)).add(vec2(0,73))));
+const d=grid.zw,s=clamp(p,-72,72).sub(clamp(p,lo,hi));
+const span=THREE.TSL.mix(lo.add(72),hi.negate().add(72),THREE.TSL.step(vec2(0),s));
+const stretched=s.mul(2).div(d.add(d.mul(d).add(span.sub(pad.mul(d)).mul(4,THREE.TSL.abs(s)).div(pad.mul(pad))).sqrt()));
+const i=pad.add(clamp(p.sub(lo),0,hi.sub(lo)).div(d)).add(stretched);
+const size=grid.xy.add(pad.mul(2));
+return tex.sample(clamp(i,0,size.sub(1)).add(.5).div(size.add(vec2(0,73))));
 },{p:'vec2',return:'vec4'});
 const waterSlopeAt=Fn(([p,fp])=>{
 const e=max(.32,fp),d=vec2(e,0);
@@ -6798,10 +6795,13 @@ const margin=vec2(.5).div(grid.xy);
 const uv=clamp(p.sub(vec2(-36,-20)).div(grid.zw).add(.5).div(grid.xy),margin,margin.oneMinus());
 return velocity.sample(vec2(uv.x,uv.y.mul(.5).add(.5))).rgb;
 },{p:'vec2',return:'vec3'});
-const outsideShore=p=>p.x.lessThan(-36).or(p.x.greaterThan(36)).or(p.y.lessThan(-20)).or(p.y.greaterThan(7));
+const shoreDetailWeight=p=>{
+const edge=THREE.TSL.min(p.sub(vec2(-36,-20)),vec2(36,7).sub(p));
+return smoothstep(0,1,THREE.TSL.min(edge.x.div(8),edge.y.div(4)));
+};
 const plumeOpacity=Fn(([p,cosine,path])=>{
 const air=foamAirAt(p),thickness=THREE.TSL.min(path,air.b.div(max(.25,abs(cosine))));
-return THREE.TSL.select(outsideShore(p),0,THREE.TSL.exp(THREE.TSL.min(5,air.r.mul(1.5).mul(thickness).div(max(1e-6,air.b.mul(air.g)))).negate()).oneMinus());
+return shoreDetailWeight(p).mul(THREE.TSL.exp(THREE.TSL.min(5,air.r.mul(1.5).mul(thickness).div(max(1e-6,air.b.mul(air.g)))).negate()).oneMinus());
 },{p:'vec2',cosine:'float',path:'float',return:'float'});
 const smoothFoamFlow=Fn(([p])=>{
 const q=p.sub(vec2(-36,-20)).div(grid.zw),i=floor(q),f=fract(q),r=f.oneMinus();
@@ -6840,7 +6840,7 @@ const lace=max(movingLace(p,flow.rg,density,fp,t,fine),max(movingLace(p.add(stre
 movingLace(p.sub(stretch),flow.rg,density,fp,t,fine)).mul(.83));
 coverage.assign(max(lace,rim.mul(THREE.TSL.exp(flow.a.mul(-10)).oneMinus())));
 });
-return THREE.TSL.select(outsideShore(p),mass,coverage);
+return mix(mass,coverage,shoreDetailWeight(p));
 },{p:'vec2',mass:'float',fp:'float',t:'float',return:'float'});
 return {bubbleCoverage,movingLace,plumeOpacity};
 }
@@ -6851,7 +6851,13 @@ const lagoonOffshoreFoam=Fn(([water,p,light])=>{
 const cell=p.sub(vec2(-960,-1024)).div(32),out=vec3(water).toVar();
 If(cell.x.greaterThanEqual(0).and(cell.y.greaterThanEqual(0)).and(cell.x.lessThanEqual(72)).and(cell.y.lessThanEqual(72)),()=>{
 const uv=cell.add(vec2(.5,grid.y.add(48.5))).div(grid.xy.add(vec2(32,121)));
-out.assign(mix(water,vec3(.86,.92,.89).mul(light),atlas.sample(uv).b));
+const chart=atlas.sample(uv),distance=THREE.TSL.abs(chart.r);
+const front=THREE.TSL.cos(chart.a).mul(.5).add(.5);
+const ridge=THREE.TSL.smoothstep(front.mul(.75).add(.45),front.mul(2.35).add(1.35),
+THREE.TSL.abs(chart.r.add(front.oneMinus().mul(1.25)))).oneMinus();
+const strip=chart.b.mul(-5).exp().oneMinus().mul(ridge,chart.g.oneMinus(),front.mul(.64).add(.36));
+const foam=mix(strip,chart.b,THREE.TSL.smoothstep(45,72,distance));
+out.assign(mix(water,vec3(.86,.92,.89).mul(light),foam));
 });
 return out;
 },{water:'vec3',p:'vec2',light:'float',return:'vec3'});
@@ -7358,7 +7364,7 @@ const active=bindings.uniform('uFishImpactActive','float');
 const tap=Fn(([p])=>{
 const uv=p.add(32).div(64).toConst();
 const edge=min(uv,sub(1,uv)).toConst();
-const mask=smoothstep(0,.035,min(edge.x,edge.y)).toConst();
+const mask=smoothstep(0,.10,min(edge.x,edge.y)).toConst();
 const rgba=uRipple.sample(uv).toConst();
 const height=mix(rgba.r,rgba.r.mul(2).sub(1),uCpu);
 return vec3(height.mul(mask),rgba.a,mask);
@@ -7599,8 +7605,10 @@ const uv=xz.add(vec2(...SAND_BED_ORIGIN)).div(SAND_BED_SPAN);
 const edge=min(uv,uv.oneMinus());
 const lod=log2(max(1,footprint.mul(SAND_BED_SIZE/SAND_BED_SPAN)));
 const patch=bindings.uniform('uSandBedPatch','texture').sampleLevel(uv,lod).r;
-const tint=mix(vec3(...SAND_BED_DARK),vec3(...SAND_BED_LIGHT),patch);
-return mix(vec3(1),tint,daylight.mul(smoothstep(.08,.72,depth)).mul(smoothstep(0,.09,min(edge.x,edge.y))));
+const regional=shared.vnoise(xz.mul(.16)).sub(.5).mul(.19).add(.55);
+const detailed=smoothstep(0,.16,min(edge.x,edge.y));
+const tint=mix(vec3(...SAND_BED_DARK),vec3(...SAND_BED_LIGHT),mix(regional,patch,detailed));
+return mix(vec3(1),tint,daylight.mul(smoothstep(.08,.72,depth)));
 },{xz:'vec2',footprint:'float',depth:'float',daylight:'float',return:'vec3'});
 const sandColorAt=(base,xz,footprint,pixel,height,rippleTint,trace,daylight)=>
 sandPigment(base.mul(sandDetailAt(xz,footprint)).mul(sandBedPigment(xz,footprint,float(height).negate(),daylight)),
@@ -8065,7 +8073,7 @@ const slopeAt=y=>THREE.TSL.select(y.lessThan(0),slope.zw,slope.xy);
 const staticUV=q=>q.sub(origin).div(span);
 const nearUV=q=>q.sub(origin).div(LIGHT_NEAR_SPAN);
 const dynamicUV=q=>q.sub(dynamicRect.xy).div(dynamicRect.z);
-const nearWeight=q=>nearRect.z.mul(smoothstep(.04,.16,bounds(q.sub(nearRect.xy).div(LIGHT_NEAR_SPAN))));
+const nearWeight=q=>nearRect.z.mul(smoothstep(.02,.42,bounds(q.sub(nearRect.xy).div(LIGHT_NEAR_SPAN))));
 const compareLayer=map=>Fn(([uv,y,gradient,cellSize,coverage])=>{
 const f=fract(uv.mul(coverage.div(cellSize)).sub(.5));
 const tap=(x,z)=>{
@@ -8077,8 +8085,9 @@ return mix(mix(tap(0,0),tap(1,0),f.x),mix(tap(0,1),tap(1,1),f.x),f.y);
 },{uv:'vec2',y:'float',gradient:'vec2',cellSize:'float',coverage:'float',return:'float'});
 const broadCompare=compareLayer(staticMap),nearCompare=compareLayer(nearMap);
 const staticHeight=Fn(([q,weight])=>{
-If(weight.greaterThan(.5),()=>lagoonReturn(height(nearMap.sample(nearUV(q)).rg)));
-return height(staticMap.sample(staticUV(q)).rg);
+const broad=height(staticMap.sample(staticUV(q)).rg);
+If(weight.lessThanEqual(0),()=>lagoonReturn(broad));
+return mix(broad,height(nearMap.sample(nearUV(q)).rg),weight);
 },{q:'vec2',weight:'float',return:'float'});
 const staticVisibility=Fn(([q,uv,y,gradient,weight])=>{
 If(weight.greaterThanEqual(1),()=>lagoonReturn(nearCompare(nearUV(q),y,gradient,nearTexel,LIGHT_NEAR_SPAN)));
@@ -8123,7 +8132,7 @@ const y=p.y;
 const q=p.xz.sub(y.mul(slopeAt(y))),uv=staticUV(q);
 const edge=bounds(uv);
 If(edge.lessThanEqual(0),()=>lagoonReturn(day));
-const fade=day.mul(smoothstep(0,.04,edge)),lit=brightness=>day.sub(fade.mul(brightness.oneMinus()));
+const fade=day.mul(smoothstep(0,.12,edge)),lit=brightness=>day.sub(fade.mul(brightness.oneMinus()));
 if(!fine)return lit(step(staticHeight(q,0),y));
 const weight=nearWeight(q);
 const fixed=staticVisibility(q,uv,y,gradient,weight).toVar();
@@ -9375,7 +9384,7 @@ const point=vW.add(offset);
 const h=point.y,depth=max(h.negate(),0);
 const reefDepthBlend=wideWater.mul(smoothstep(8,34,depth),vSeaBlend);
 const ocean=mix(vSeaBlend,1,reefDepthBlend);
-const shelter=ocean.oneMinus().mul(wideWater);
+const shelter=ocean.oneMinus().mul(smoothstep(4,15,depth));
 If(uDive.greaterThan(.95).and(h.greaterThan(.023)),()=>{Discard();});
 const horizon=smoothstep(...lagoonSandHorizon.angle,viewRay.y.negate()).oneMinus().toVar();
 const distant=smoothstep(4.5,16,depth).mul(mix(ocean,1,max(uDive,uLagoonReflectionPass))).toVar();
@@ -9411,7 +9420,16 @@ const traceTexel=HAND_SAND.cell/(HAND_SAND.tile-2*HAND_SAND.border);
 const footprintCaustic=max(traceTexel,grainFootprint).mul(.85);
 const limited=offsetCaustic.mul(footprintCaustic.div(footprintCaustic.add(length(offsetCaustic))));
 const causticPoint=vW.add(limited.mul(smoothstep(.04,.18,depth)));
-const irradiance=lagoonProjectedSun(causticPoint,uSun,uTime);
+const irradiance=lagoonProjectedSun(causticPoint,uSun,uTime).toVar();
+const atlasUV=vW.xz.sub(sunAtlasBounds.xy).div(sunAtlasBounds.z);
+const outside=smoothstep(0,.14,sunBorder(atlasUV)).mul(smoothstep(.41,.54,length(atlasUV.sub(.5))).oneMinus()).oneMinus();
+If(outside.greaterThan(.001).and(depth.greaterThan(.035)).and(depth.lessThan(5.4)).and(sunReady.greaterThan(0)),()=>{
+const e=max(1,pixelWorld.mul(2)),off=vec2(e,0),p=vW.xz;
+const h=p=>shared.waterStateAt(p).r;
+const bend=h(p.add(off)).add(h(p.sub(off))).add(h(p.add(off.yx))).add(h(p.sub(off.yx))).sub(h(p).mul(4)).div(e.mul(e));
+irradiance.addAssign(outside.mul(sandFocus).mul(sunContrast).mul(smoothstep(3.55,5.4,depth).oneMinus())
+.mul(clamp(depth.mul(float(1).sub(float(1).div(sunIOR))).mul(bend),-.38,.38)));
+});
 const direct = receive.mul(cloudLight).mul(max(vec3(0),irradiance.add(1)).mul(sunVisibility).add(uNight));
 const bedPigment = vec3( reefApronPigment( vC, vW.xz, pixelWorld, debris, vSandRoot ) );
 const shallow=smoothstep(.06,.45,depth).mul(smoothstep(2,5,depth).oneMinus()).mul(aboveDay);
@@ -9454,6 +9472,8 @@ const cosine=clamp(reflected.y,0,1);
 const square=cosine.mul(cosine).toVar();
 const rms=sqrt(square.add(square.oneMinus().mul(lagoonSandHorizon.slopeVariance,horizon)));
 col.assign(mix(col,atmosphereSkyRadiance(reflected),worldWater.mul(lagoonAirFresnel(rms))));
+const entry=vW.xz.sub(viewRay.xz.mul(depth).div(max(.001,viewRay.y.negate())));
+col.assign(mix(col,shared.lagoonOffshoreFoam(col,entry,surfaceLight),worldWater));
 });
 const film=smoothstep(.002,.035,shoreline.g);
 const saturation=shoreline.a.mul(smoothstep(.04,.19,shoreline.g).oneMinus()).mul(surface);
@@ -10101,7 +10121,7 @@ c:hash2(ix,iy+1),d:hash2(ix+1,iy+1)};
 return lerp(lerp(c.a,c.b,ux),lerp(c.c,c.d,ux),uy);}
 function fbmJS(x,y){let v=0,a=0.5;for(let i=0;i<4;i++){v+=a*vnoiseJS(x,y);
 const nx=0.8*x-0.6*y+17.3,ny=0.6*x+0.8*y+9.1;x=nx*2.03;y=ny*2.03;a*=0.5;}return v;}
-const SAND_PLAIN_Y=.06,MAINLAND_FLARE=3.35;
+const SAND_PLAIN_Y=.47,MAINLAND_FLARE=3.35;
 const mainlandWidening=z=>MAINLAND_FLARE*Math.max(0,-z-14)*smooth(-14,-24,z);
 const GLSL_MAINLAND=`
 float mainlandShelf(float x,float z){
@@ -10117,25 +10137,25 @@ return lastTerrainBend=4.4*(fbmJS(x*.045+1.7,3.3)-.5)+1.6*(fbmJS(x*.13+8.1,6.2)-
 }
 function baseTerrainH(x,z){
 z-=lagoonCoastOffset(x);
-let depth = 0.35 + 1.5*smooth(-12,6,z) + 2.8*smooth(6,24,z);
-depth += 14.0*smooth(outerReefEdgeZ,34.0,z);          // outer reef drops into deeper water
-depth += 2.2*smooth(20,34,Math.abs(x));            // side channels deepen
-let island = 2.3*smooth(-9,-20,z) * (1-0.75*smooth(16,30,Math.abs(x)));
-const bank=smooth(-9,-16,z);
-const shelf=Math.max(0,Math.abs(x)-mainlandWidening(z));
-const coast=1-smooth(33,55,shelf);
-const reef=shelf+1.8*Math.sin(.17*z+.3)+1.1*Math.sin(.43*z+.05*x);
-let h = island*coast - depth*(1-bank*coast) - 18*smooth(31,63,reef);
-h += 0.22*(fbmJS(x*0.16+7.3,z*0.16+2.9)-0.5) * smooth(0.2,1.2,Math.abs(h));
-return Math.min(h,SAND_PLAIN_Y*smooth(0,.34,h));
+const shelf=Math.abs(x)-mainlandWidening(z);
+const flank=Math.max(0,shelf-29);
+const distance=z+15.5+2*smooth(14,32,Math.abs(x))+.075*flank*flank;
+if(distance<0)return SAND_PLAIN_Y*(-Math.expm1(.1*distance/SAND_PLAIN_Y));
+const bed=-distance*(.009+.091/(1+distance/80));
+const ledges=.28*(fbmJS(x*.84+6,z*.055+3.8)-.46)*smooth(.4,.8,-bed)*(1-smooth(24,56,distance));
+return bed+ledges;
 }
-function terrainH(x,z){return lagoonSand?lagoonSand.sample(x,z):baseTerrainH(x,z);}
+function terrainH(x,z){
+if(Math.max(Math.abs(x),Math.abs(z-5))>32&&typeof lagoonOuterBedAt==='function')return lagoonOuterBedAt(x,z);
+return lagoonSand?lagoonSand.sample(x,z):baseTerrainH(x,z);
+}
 function sandStructuralH(x,z){return lagoonSand?lagoonSand.sample(x,z,lagoonSand.base):baseTerrainH(x,z);}
 const coastCache=new Map();
 function shorelineZ(x){
 const key=Math.round(x*1024);
 if(coastCache.has(key))return coastCache.get(key);
 let l=-22,r=-5;
+if(sandStructuralH(x,l)<=0)l=-24-Math.abs(x)/MAINLAND_FLARE;
 for(let i=0;i<19;i++){const m=(l+r)*.5;if(sandStructuralH(x,m)>0)l=m;else r=m;}
 const z=(l+r)*.5;
 if(coastCache.size>8192)coastCache.clear();
@@ -10149,17 +10169,11 @@ float vnoiseh(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);return mix(mi
 float fbmh(vec2 p){float v=0.0,a=0.5;mat2 R=mat2(0.80,0.60,-0.60,0.80);for(int i=0;i<4;i++){v+=a*vnoiseh(p);p=R*p*2.03+vec2(17.3,9.1);a*=0.5;}return v;}
 float baseTerrainH(vec2 p){
   float x=p.x; float z=p.y-(4.4*(fbmh(vec2(p.x*0.045+1.7,3.3))-0.5)+1.6*(fbmh(vec2(p.x*0.13+8.1,6.2))-0.5));
-  float depth = 0.35 + 1.5*smoothstep(-12.0,6.0,z) + 2.8*smoothstep(6.0,24.0,z);
-  depth += 14.0*smoothstep(${outerReefEdgeZ.toFixed(1)},34.0,z);
-  depth += 2.2*smoothstep(20.0,34.0,abs(x));
-  float island = 2.3*(1.0-smoothstep(-20.0,-9.0,z)) * (1.0-0.75*smoothstep(16.0,30.0,abs(x)));
-  float bank=1.0-smoothstep(-16.0,-9.0,z);
-  float shelf=max(0.0,mainlandShelf(x,z));
-  float coast=1.0-smoothstep(33.0,55.0,shelf);
-  float reef=shelf+1.8*sin(.17*z+.3)+1.1*sin(.43*z+.05*x);
-  float h = island*coast - depth*(1.0-bank*coast) - 18.0*smoothstep(31.0,63.0,reef);
-  h += 0.22*(fbmh(p*0.16+vec2(7.3,2.9))-0.5)*smoothstep(0.2,1.2,abs(h));
-  return min(h,${SAND_PLAIN_Y}*smoothstep(0.0,.34,h));
+  float flank=max(0.,mainlandShelf(x,z)-29.);
+  float d=z+15.5+2.*smoothstep(14.,32.,abs(x))+.075*flank*flank;
+  if(d<0.)return ${SAND_PLAIN_Y}*(1.-exp(.1*d/${SAND_PLAIN_Y}));
+  float bed=-d*(.009+.091/(1.+d/80.));
+  return bed+.28*(fbmh(vec2(x*.84+6.,z*.055+3.8))-.46)*smoothstep(.4,.8,-bed)*(1.-smoothstep(24.,56.,d));
 }`;
 const GLSL_NOISE = `
 float hash21(vec2 p){p=fract(p*vec2(234.34,435.345));p+=dot(p,p+34.23);return fract(p.x*p.y);}
@@ -11715,7 +11729,7 @@ uniform float uFishImpactActive;
 vec3 lagoonRippleTap(vec2 p){
   vec2 uv=(p+32.0)/64.0;
   vec2 edge=min(uv,1.0-uv);
-  float mask=smoothstep(0.0,.035,min(edge.x,edge.y));
+  float mask=smoothstep(0.0,.10,min(edge.x,edge.y));
   vec4 ripple=texture2D(uRipple,uv);
   float height=mix(ripple.r,2.0*ripple.r-1.0,uCpu);
   return vec3(height*mask,ripple.a,mask);
@@ -11939,7 +11953,7 @@ globalThis.performance?.mark?.('lagoon:init:sand-height:start');
 lagoonSand=createSandTerrain(lagoonPlayBounds,(x,z)=>{
 const h=baseTerrainH(x,z),inside=lagoonPlayBounds.radius-Math.hypot(x-lagoonPlayBounds.center.x,z-lagoonPlayBounds.center.z);
 const relief=.042*(fbmJS(x*.85+16,z*.79+7)-.46)+.012*(vnoiseJS(x*2.35,z*2.08)-.5);
-return h+relief*smooth(0,1,inside)*smooth(.28,.92,-h);
+return h+relief*smooth(0,8,inside)*smooth(.28,.92,-h);
 });
 globalThis.performance?.mark?.('lagoon:init:sand-height:end');
 const sandTextureRegions=new Map(),sandTextureSources=new WeakMap();
@@ -12084,9 +12098,29 @@ crown:worldSpline([
 ],true),
 northChannel:worldSpline([[15,-58],[69,-114],[108,-177],[90,-245],[93,-321],
 [128,-366],[150,-414],[131,-461],[144,-518],[157,-625]]),
-southChannel:worldSpline([[64,68],[123,112],[102,171],[69,222],[62,278],
+southChannel:worldSpline([[40,26],[51,42],[57,57],[64,68],[123,112],[102,171],[69,222],[62,278],
 [101,334],[79,412],[99,483],[111,562]])
 };
+const lagoonPassCourse=(()=>{
+const line=lagoonWorldFeatures.southChannel,distances=[0];
+for(let i=1;i<line.length;i++)distances.push(distances[i-1]+Math.hypot(line[i][0]-line[i-1][0],line[i][1]-line[i-1][1]));
+const length=distances.at(-1),start=32,end=length-24;
+const tangents=line.map((p,i)=>{
+const a=line[Math.max(0,i-1)],b=line[Math.min(i+1,line.length-1)];
+const dx=b[0]-a[0],dz=b[1]-a[1],size=Math.hypot(dx,dz);
+return [dx/size,dz/size];
+});
+function point(distance,lateral=0){
+let lo=0,hi=line.length-1;
+while(hi-lo>1){const mid=(lo+hi)>>1;if(distance<distances[mid])hi=mid;else lo=mid;}
+const size=distances[hi]-distances[lo],dx=(line[hi][0]-line[lo][0])/size,dz=(line[hi][1]-line[lo][1])/size;
+const run=distance-distances[lo];
+const f=run/size,a=tangents[lo],b=tangents[hi];
+const tx=a[0]+(b[0]-a[0])*f,tz=a[1]+(b[1]-a[1])*f,n=Math.hypot(tx,tz);
+return {x:line[lo][0]+dx*run-tz*lateral/n,z:line[lo][1]+dz*run+tx*lateral/n,dx:tx/n,dz:tz/n};
+}
+return {point,start,end};
+})();
 const lagoonLagoonRelief=[
 [-164,-206,52,36,6],[-79,-310,49,26,-1.7],[-87,129,53,92,7],
 [325,-432,68,31,9],[453,-392,105,42,-1.6],[716,-447,74,45,11],
@@ -12181,10 +12215,15 @@ const lagoonWorldPalette=[
 [115,5,12,5,0,8,110], [105,0,29,8,4,22,87], [70,7,24,64,28,62,0],
 [25,0,40,17,68,105,0], [43,0,25,72,26,74,15], [25,0,0,0,0,0,230]
 ];
-function lagoonLegacyBed(x,z,naturalBed){
+function lagoonLegacyBed(x,z,naturalBed,crestDistance=-Infinity,deepening=0){
 const range=Math.max(Math.abs(x),Math.abs(z-5));
 if(range<=32)return sandStructuralH(x,z);
-return range<62?lerp(baseTerrainH(x,z),naturalBed,smooth(32,62,range)):naturalBed;
+const apron=smooth(-15,-4,z)*(1-smooth(36,105,Math.abs(x)))*(1-smooth(8,70,crestDistance));
+const local=1-smooth(32,62,range)*(1-apron);
+if(!local)return naturalBed;
+const innerBed=baseTerrainH(x,z);
+const crest=lerp(innerBed,-.58,smooth(-108,-10,crestDistance));
+return lerp(naturalBed,crest-deepening,local);
 }
 const lagoonMotuShore=Array.from({length:129},(_,i)=>{
 const angle=i*Math.PI/64,dx=Math.cos(angle),dz=Math.sin(angle);
@@ -12194,7 +12233,7 @@ for(let k=0;k<15;k++){
 const [x,z]=position((low+high)*.5);
 const d=worldLineDistance(lagoonWorldFeatures.motu,x,z,true);
 const bed=d<=0?.47*smooth(0,17,-d):-2*smooth(0,12,d);
-if(lagoonLegacyBed(x,z,bed,true)>0)low=(low+high)*.5;
+if(lagoonLegacyBed(x,z,bed)>0)low=(low+high)*.5;
 else high=(low+high)*.5;
 }
 return position((low+high)*.5);
@@ -12329,7 +12368,11 @@ const shoreDepth=lerp(Math.min(waterDepth,2),waterDepth,smooth(12,45,coast));
 const land=rockCoast<motu?rockElevation:.47*smooth(0,17,-motu);
 const naturalBed=coast<=0?land:-shoreDepth*smooth(0,12,coast);
 const delta=lagoonDeltaBed(x,z,naturalBed,north);
-const bedY=lagoonLegacyBed(x,z,delta.bed);
+const joined=lagoonLegacyBed(x,z,delta.bed,crestDistance,deepening);
+const throat=(1-smooth(8,20,south))*smooth(24,44,z)*smooth(32,48,Math.max(Math.abs(x),Math.abs(z-5)));
+const lift=Math.max(0,joined+8);
+const cut=lift*lift/(lift+.12);
+const bedY=joined-throat*cut;
 const wet=bedY<0;
 let landform=lagoonLandform.BACK_REEF;
 if(!wet)landform=lagoonLandform.LAND;
@@ -12345,6 +12388,16 @@ const shoreDistance=Math.min(Math.abs(rockCoast),worldLineDistance(lagoonMotuSho
 return {bedY,wet,landform,beachMask,isletLand:rockCoast<0&&coastPoints!==f.island,
 deltaSand:delta.deltaSand,shoreDistance:shoreDistance*(wet?1:-1),crestDistance,
 crestMask,channelMask,shoulderMask:passShoulder,seawardX:crown.seawardX,seawardZ:crown.seawardZ};
+}
+const lagoonOuterBedCache=new Map();
+function lagoonOuterBedAt(x,z){
+const i=Math.floor(x),j=Math.floor(z);
+function at(a,b){
+const key=a+','+b;
+if(!lagoonOuterBedCache.has(key))lagoonOuterBedCache.set(key,lagoonWorldProfile(a,b).bedY);
+return lagoonOuterBedCache.get(key);
+}
+return lerp(lerp(at(i,j),at(i+1,j),x-i),lerp(at(i,j+1),at(i+1,j+1),x-i),z-j);
 }
 function sampleLagoonWorld(x,z,seaY=lagoonWorldFrame.seaY){
 const sample=lagoonWorldProfile(x,z);
@@ -12848,14 +12901,15 @@ float lagoonLightBorder(vec2 uv){
   return min(edge.x,edge.y);
 }
 float lagoonNearWeight(vec2 q){
-  return uLightNearRect.z*smoothstep(.04,.16,lagoonLightBorder((q-uLightNearRect.xy)/lagoonLightNearSpan));
+  return uLightNearRect.z*smoothstep(.02,.42,lagoonLightBorder((q-uLightNearRect.xy)/lagoonLightNearSpan));
 }
 vec2 lagoonNearUV(vec2 q){return (q-lagoonLightOrigin)/lagoonLightNearSpan;}
 vec2 lagoonStaticUV(vec2 q){return (q-lagoonLightOrigin)/lagoonLightSpan;}
 vec2 lagoonDynamicUV(vec2 q){return (q-uLightDynamicRect.xy)/uLightDynamicRect.z;}
 float lagoonStaticHeight(vec2 q,float nearWeight){
-  if(nearWeight>.5)return lagoonLightHeight(texture2D(uLightNear,lagoonNearUV(q)).rg);
-  return lagoonLightHeight(texture2D(uLightStatic,lagoonStaticUV(q)).rg);
+  float broad=lagoonLightHeight(texture2D(uLightStatic,lagoonStaticUV(q)).rg);
+  if(nearWeight<=0.)return broad;
+  return mix(broad,lagoonLightHeight(texture2D(uLightNear,lagoonNearUV(q)).rg),nearWeight);
 }
 float lagoonStaticVisibility(vec2 q,vec2 uv,float y,vec2 gradient,float nearWeight){
   if(nearWeight>=1.)return lagoonShadowBilinear(uLightNear,lagoonNearUV(q),y,gradient,lagoonLightNearTexel,lagoonLightNearSpan);
@@ -12911,7 +12965,7 @@ float lagoonSunVisibilityImpl(vec3 p,vec3 n,bool fine){
   vec2 q=lagoonLightProjection(p,uLightSlope),uv=lagoonStaticUV(q);
   float edge=lagoonLightBorder(uv);
   if(edge<=0.)return uLightDay;
-  float fade=uLightDay*smoothstep(0.,.04,edge);
+  float fade=uLightDay*smoothstep(0.,.12,edge);
   if(!fine)return uLightDay-fade*(1.-step(lagoonStaticHeight(q,0.),p.y));
   float nearWeight=lagoonNearWeight(q);
   float fixedLight=lagoonStaticVisibility(q,uv,p.y,gradient,nearWeight);
@@ -12989,6 +13043,14 @@ const lagoonFoamHalfLife=3;
 const lagoonWaterDensity=1025;
 const lagoonRainPoreDepth=.00003;
 const lagoonRainDryTime=lagoonRainPoreDepth*1000*2.45e6/200;
+function lagoonSandDrying(dt,wind){
+return Math.exp(-dt*(.075+.05*(wind?.sun??.7)+.007*(wind?.speed??0)));
+}
+function lagoonRainSoak(wet,rain,dt){
+const wetting=rain/lagoonRainPoreDepth;
+const rate=wetting+1/lagoonRainDryTime;
+return wet+(wetting/rate-wet)*(-Math.expm1(-rate*dt));
+}
 const lagoonFoamStability=1; // effective surfactant level relative to lagoon water
 const lagoonAirReleaseTime=1.65;
 function lagoonBubbleDiameter(power,mixingDepth){
@@ -13145,15 +13207,13 @@ face(i,z+1<nz?i+nx:-1,1,1,dt,measure);
 faces(true);
 lagoonLimitOutflow(depth,drain,fraction,nextH);
 faces(false);
-const decay=2**(-dt/(lagoonFoamHalfLife*lagoonFoamStability)), drying=Math.exp(-dt*(.075+.05*(wind?.sun??.7)+.007*(wind?.speed??0)));
+const decay=2**(-dt/(lagoonFoamHalfLife*lagoonFoamStability)), drying=lagoonSandDrying(dt,wind);
 const rainDrying=Math.exp(-dt/lagoonRainDryTime);
 for(let i=0;i<count;i++){
 const h=nextH[i];
-const rain=rainRate&&bed[i]>0&&!rock?.[i]?rainRate[i]:0;
+const rain=rainRate&&h<.018&&!rock?.[i]?rainRate[i]:0;
 if(rain>0){
-const wetting=rain/lagoonRainPoreDepth;
-const rate=wetting+1/lagoonRainDryTime;
-rainWetness[i]+=(wetting/rate-rainWetness[i])*(-Math.expm1(-rate*dt));
+rainWetness[i]=lagoonRainSoak(rainWetness[i],rain,dt);
 }else if(rainWetness[i])rainWetness[i]*=rainDrying;
 moisture[i]=Math.max(Math.min(1,h/.018),moisture[i]*drying);
 if(h<=film){
@@ -13452,9 +13512,17 @@ function createLagoonWorldSwell({windAt=lagoonWindAt,swellAt=()=>lagoonIncidentB
 reefDepth=(bedY)=>-bedY,startTime=0}={}){
 const x0=-960,z0=-1024,spacing=32,segments=72;
 const nx=segments+1,layout={nx,nz:nx,x0,z0,spacing};
+const crestDistance=new Float32Array(nx*nx),passMask=new Float32Array(nx*nx);
 const bed=Float32Array.from({length:nx*nx},(_,i)=>{
 const x=x0+(i%nx)*spacing,z=z0+Math.floor(i/nx)*spacing;
-const site=lagoonWorldProfile(x,z,true),y=Math.round(site.bedY*10)*.1;
+const site=lagoonWorldProfile(x,z,true),d=site.crestDistance??128;
+crestDistance[i]=Math.max(-128,Math.min(128,d));
+passMask[i]=site.channelMask??0;
+let y=site.bedY;
+if(Math.abs(d)<.5*spacing&&site.channelMask<.5){
+const ridge=lagoonWorldProfile(x-d*site.seawardX,z-d*site.seawardZ);
+if(ridge.crestMask>.5)y=Math.max(y,ridge.bedY);
+}
 return site.landform===lagoonLandform.REEF_CREST||site.landform===lagoonLandform.REEF_FLAT?
 -reefDepth(y,x,z):y;
 });
@@ -13493,7 +13561,7 @@ for(const b of previous)b.gain=1-blend;
 for(const b of current)b.gain=generation===1?1:blend;
 }
 update(startTime);
-return {...layout,bed,update,spectrum,get revision(){return generation;},get fields(){return tile.fields;},
+return {...layout,bed,crestDistance,passMask,update,spectrum,get revision(){return generation;},get fields(){return tile.fields;},
 point:(...args)=>tile.point(...args),seed:(...args)=>tile.seed(...args)};
 }
 function lagoonOpenWaterEdge(h,un,ut,externalH,externalUn,externalUt,out){
@@ -13506,18 +13574,19 @@ out.un=.5*(outgoing+incoming);
 out.h=Math.max(0,.25*(outgoing-incoming))**2/9.81;
 out.ut=out.un<0?externalUt:ut;
 }
-function createLagoonShoreWater({world,layout,bedAt,rockAt,flowAt,startTime=0,permeability=0}){
+function createLagoonShoreWater({world,layout,bedAt,rockAt,flowAt,startTime=0,permeability=0,blendOffshore=false}){
 const {nx,nz,x0,z0,spacing,zSpacing=spacing}=layout;
 const bed=new Float64Array(nx*nz),rock=new Uint8Array(nx*nz),edge={};
 let bedTime=startTime;
 const xAt=i=>x0+(i%nx)*spacing, zAt=i=>z0+Math.floor(i/nx)*zSpacing;
 const border=new Array(nx*nz);
 const overlap=[];
-for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
-const k=j*nx+i, distance=Math.min(i,nx-1-i,j,nz-1-j);
-if(distance<3){
-const t=distance/3;
-overlap.push({k,local:t*t*(3-2*t),point:world.point(xAt(k),zAt(k))});
+if(blendOffshore)for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
+const k=j*nx+i;
+const metres=Math.min(Math.min(i,nx-1-i)*spacing/8,j*zSpacing/3,(nz-1-j)*zSpacing/6);
+if(metres<1){
+const t=metres;
+overlap.push({k,x:xAt(k),z:zAt(k),local:t*t*(3-2*t),point:world.point(xAt(k),zAt(k))});
 }
 }
 const meanX=new Float32Array(nx*nz),meanZ=new Float32Array(nx*nz);
@@ -13562,20 +13631,25 @@ return true;
 drift:flowAt && ((i,out)=>{out.vx=meanX[i];out.vz=meanZ[i];})
 });
 const rgba=new Float32Array(nx*nz*4);
-function publish(){
+function publish(dt=0){
 const {depth,foam,moisture,rainWetness,elapsed}=motion.fields();
 for(let i=0;i<depth.length;i++){
 rgba[4*i]=bed[i]+depth[i];
 rgba[4*i+1]=depth[i];
 rgba[4*i+2]=foam[i];
-rgba[4*i+3]=Math.max(moisture[i],rainWetness[i]);
+rgba[4*i+3]=moisture[i]+(1-moisture[i])*rainWetness[i];
 }
-for(const {k,local,point} of overlap){
+const decay=lagoonSandDrying(dt,wind);
+for(const cell of overlap){
+const {k,local,point}=cell;
 const sea=lagoonSwellHeightAt(point,startTime+elapsed);
 const baseDepth=Math.max(0,sea-bed[k]);
 rgba[4*k]=local*rgba[4*k]+(1-local)*Math.max(bed[k],sea);
 rgba[4*k+1]=local*depth[k]+(1-local)*baseDepth;
+cell.wet=Math.max(Math.min(1,baseDepth/.018),(cell.wet??0)*decay);
 rgba[4*k+2]*=local;
+const wetted=local*moisture[k]+(1-local)*cell.wet;
+rgba[4*k+3]=wetted+(1-wetted)*rainWetness[k];
 }
 }
 let wind=null;
@@ -13600,7 +13674,7 @@ flowRevision=revision;
 }
 refreshSwell();
 motion.advance(dt,sources,wind);
-publish();
+publish(dt);
 }
 function height(x,z){
 const gx=(x-x0)/spacing,gz=(z-z0)/zSpacing;
@@ -13626,15 +13700,18 @@ out.speed=out.depth>.003?Math.hypot(blend(qx),blend(qz))/out.depth:0;
 return out;
 }
 publish();
-return {advance,height,refreshBed,rgba,sampleFlow,fields:motion.fields,bed,layout,getWind:()=>wind,meanX,meanZ};
+return {advance,height,refreshBed,rgba,sampleFlow,fields:motion.fields,bed,layout,overlap,getWind:()=>wind,meanX,meanZ};
+}
+function lagoonWaterBedAt(x,z){
+return Math.max(Math.abs(x),Math.abs(z-5))<=32?sandStructuralH(x,z):lagoonWorldProfile(x,z).bedY;
 }
 function createLagoonGameWater(low=false,startTime=0){
 const world=createLagoonWorldSwell({startTime}),spacing=low?1.2:.75;
 const zSpacing=low ? .375 : .25;
 const layout={x0:-36,z0:-20,nx:Math.round(72/spacing)+1,
 nz:Math.round(27/zSpacing)+1,spacing,zSpacing};
-const shore=createLagoonShoreWater({world,layout,startTime,permeability:.00032,
-bedAt:(x,z)=>Math.max(Math.abs(x),Math.abs(z-5))<=32?sandStructuralH(x,z):sampleLagoonWorld(x,z).bedY,
+const shore=createLagoonShoreWater({world,layout,startTime,permeability:.00032,blendOffshore:true,
+bedAt:lagoonWaterBedAt,
 rockAt:reefSolidHeightAt,flowAt:getLagoonMeanFlowAt});
 return {...shore,world};
 }
@@ -13666,15 +13743,16 @@ visibleWaterUniforms.uFoamVelocity.value=flowMap;
 visibleWaterUniforms.uWaveState.value=tex;
 visibleWaterUniforms.uWaveGrid.value.set(nx,nz,spacing,zSpacing);
 function axis(i,n,p,min,max,d){
-if(i<p)return -72+(min+72)*i/p;
-if(i>=p+n)return max+(72-max)*(i-p-n+1)/p;
-return min+(i-p)*d;
+const t=i<p?p-i:i-(p+n-1);
+if(t<=0)return min+(i-p)*d;
+const length=i<p?min+72:72-max,offset=t*d+(length-p*d)*(t/p)**2;
+return i<p?min-offset:max+offset;
 }
 for(let j=0;j<height;j++)for(let i=0;i<width;i++){
 if(i>=16&&i<nx+16&&j>=24&&j<nz+24)continue;
 const x=axis(i,nx,16,x0,36,spacing),z=axis(j,nz,24,z0,7,zSpacing);
 const k=4*(i+j*width);
-outer.push({x,z,k,bed:sandStructuralH(x,z)});
+outer.push({x,z,k,bed:lagoonWaterBedAt(x,z),wet:0,rainWet:0});
 }
 let revision=-1;
 function refreshCoefficients(){
@@ -13689,16 +13767,22 @@ return [p.amplitude*Math.cos(phase),-p.amplitude*Math.sin(phase)];
 revision=water.world.revision;
 }
 let carry=0,stamp=now,step=1/30,lastDuration=step;
-function publish(){
+function publish(dt=0){
 refreshCoefficients();
 const trig=water.world.fields.flatMap(({band})=>[(band.gain??1)*Math.cos(stamp*band.omega),
 (band.gain??1)*Math.sin(stamp*band.omega)]);
-for(const {k,coeff,bed,x,z} of outer){
+const wind=water.getWind(),drying=lagoonSandDrying(dt,wind);
+for(const cell of outer){
+const {k,coeff,bed,x,z}=cell;
 let h=0;
 for(let b=0;b<trig.length;b++)h+=coeff[b]*trig[b];
-data[k]=half(Math.max(h,bed));data[k+1]=half(Math.max(0,h-bed));data[k+2]=half(regional.at(x,z));
+const depth=Math.max(0,h-bed);
+cell.wet=Math.max(Math.min(1,depth/.018),cell.wet*drying);
+cell.rainWet=lagoonRainSoak(cell.rainWet,depth<.018&&wind?.rain?wind.rain(x,z):0,dt);
+data[k]=half(bed+depth);data[k+1]=half(depth);
+data[k+2]=half(regional.at(x,z));data[k+3]=half(cell.wet+(1-cell.wet)*cell.rainWet);
 }
-const {depth,qx,qz,breakingFront,air,diameter,mixDepth}=water.fields(),wind=water.getWind();
+const {depth,qx,qz,breakingFront,air,diameter,mixDepth}=water.fields();
 for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
 const index=i+j*nx,inv=depth[index]>.003?1/depth[index]:0;
 velocity[4*index]=half(qx[index]*inv+water.meanX[index]+.03*(wind?.x??0));velocity[4*index+1]=half(qz[index]*inv+water.meanZ[index]+.03*(wind?.z??0));
@@ -13709,9 +13793,19 @@ velocity[meta]=half(air[index]);velocity[meta+1]=half(diameter[index]);velocity[
 const src=4*(i+j*nx),dst=4*(i+16+(j+24)*width);
 for(let c=0;c<4;c++)data[dst+c]=half(water.rgba[src+c]);
 }
+for(const {k,x,z,local} of water.overlap){
+const offset=4*(k%nx+16+(Math.floor(k/nx)+24)*width)+2;
+data[offset]=half(water.rgba[k*4+2]+(1-local)*regional.at(x,z));
+}
+const swell=water.world.fields[0];
+const phase=swell?(stamp*swell.band.omega+swell.band.phase)%(2*Math.PI):0;
 for(let i=0;i<regional.coverage.length;i++){
 const row=Math.floor(i/water.world.nx),col=i%water.world.nx;
-data[4*((row+height)*width+col)+2]=half(regional.coverage[i]);
+const k=4*((row+height)*width+col);
+data[k]=half(water.world.crestDistance[i]);
+data[k+1]=half(water.world.passMask[i]);
+data[k+2]=half(regional.coverage[i]);
+data[k+3]=half(swell&&Number.isFinite(swell.time[i])?phase-swell.time[i]*swell.band.omega:0);
 }
 data=publishWaterTexture(tex,data);
 velocity=publishWaterTexture(flowMap,velocity);
@@ -13722,7 +13816,7 @@ if(carry+1e-8<step)return;
 const duration=Math.floor((carry+1e-8)/step)*step;
 for(let i=0;i<previous.length;i++)previous[i]=water.rgba[4*i];
 lastDuration=duration;water.advance(duration);stamp+=duration;carry-=duration;
-regional.advance(duration,stamp,water.getWind());publish();
+regional.advance(duration,stamp,water.getWind());publish(duration);
 }
 function motion(x,z,out){
 const ix=clamp(Math.round((x-x0)/spacing),0,nx-1),iz=clamp(Math.round((z-z0)/zSpacing),0,nz-1);
@@ -13732,13 +13826,16 @@ if(f.depth[k]>.003){out.vx+=f.qx[k]/f.depth[k];out.vz+=f.qz[k]/f.depth[k];}
 out.vy=(water.rgba[k*4]-previous[k])/lastDuration;
 }
 function coordinate(x,lo,hi,d,pad,count){
-if(x<lo)return pad*(x+72)/(lo+72);
-if(x>hi)return pad+count-1+(x-hi)*pad/(72-hi);
+if(x<lo||x>hi){
+const below=x<lo,length=below?lo+72:72-hi,offset=below?lo-x:x-hi;
+const t=2*offset/(d+Math.sqrt(d*d+4*(length-pad*d)*offset/(pad*pad)));
+return below?pad-t:pad+count-1+t;
+}
 return pad+(x-lo)/d;
 }
 function surfaceHeight(x,z){
-const gx=clamp(coordinate(x,x0,36,spacing,16,nx),0,width-1);
-const gz=clamp(coordinate(z,z0,7,zSpacing,24,nz),0,height-1);
+const gx=clamp(coordinate(clamp(x,-72,72),x0,36,spacing,16,nx),0,width-1);
+const gz=clamp(coordinate(clamp(z,-72,72),z0,7,zSpacing,24,nz),0,height-1);
 const i=Math.min(width-2,Math.floor(gx)),j=Math.min(height-2,Math.floor(gz));
 const k=4*(j*width+i),row=4*width,unpack=THREE.DataUtils.fromHalfFloat;
 function channel(c){
@@ -13763,8 +13860,11 @@ uniform sampler2D uWaveState;uniform vec4 uWaveGrid;
 vec4 waterStateAt(vec2 p){
   vec2 lo=vec2(-36.,-20.),hi=vec2(36.,7.),pad=vec2(16.,24.);
   vec2 i=pad+clamp(p-lo,vec2(0.),hi-lo)/uWaveGrid.zw;
-  i+=min(p-lo,vec2(0.))*pad/(lo+72.)+max(p-hi,vec2(0.))*pad/(72.-hi);
-  return texture2D(uWaveState,(i+.5)/(uWaveGrid.xy+2.*pad+vec2(0.,73.)));
+  vec2 s=clamp(p,vec2(-72.),vec2(72.))-clamp(p,lo,hi);
+  vec2 length=mix(lo+72.,72.-hi,step(vec2(0.),s)),d=uWaveGrid.zw;
+  i+=2.*s/(d+sqrt(d*d+4.*(length-pad*d)*abs(s)/(pad*pad)));
+  vec2 size=uWaveGrid.xy+2.*pad;
+  return texture2D(uWaveState,(clamp(i,vec2(0.),size-1.)+.5)/(size+vec2(0.,73.)));
 }
 vec2 waterSlopeAt(vec2 p,float fp){
   float e=max(.32,fp); vec2 d=vec2(e,0.);
@@ -13797,7 +13897,14 @@ vec3 lagoonOffshoreFoam(vec3 water,vec2 p,float light){
   vec2 cell=(p-vec2(-960.,-1024.))/32.;
   if(any(lessThan(cell,vec2(0.)))||any(greaterThan(cell,vec2(72.))))return water;
   vec2 uv=(cell+vec2(.5,uWaveGrid.y+48.5))/(uWaveGrid.xy+vec2(32.,121.));
-  return mix(water,vec3(.86,.92,.89)*light,texture2D(uWaveState,uv).b);
+  vec4 chart=texture2D(uWaveState,uv);
+  float front=.5+.5*cos(chart.a);
+  float ridge=1.-smoothstep(.45+.75*front,1.35+2.35*front,abs(chart.r+1.25*(1.-front)));
+  // Redistribute the cell mean onto the breaking strip at the surveyed
+  // crest. Zero dissipation or an open navigable pass cannot paint a line.
+  float strip=(1.-exp(-5.*chart.b))*ridge*(1.-chart.g)*(.36+.64*front);
+  float foam=mix(strip,chart.b,smoothstep(45.,72.,abs(chart.r)));
+  return mix(water,vec3(.86,.92,.89)*light,foam);
 }`;
 }
 let rippleHeightTiles=[],readingRippleHeights=false;
@@ -13821,7 +13928,7 @@ patch.data=await readRipplePixels(patch.i,patch.j,patch.w,patch.h);
 }
 function sampledRippleHeight(x,z){
 const u=(x+32)/64,v=(z+32)/64;
-const mask=smooth(0,.035,Math.min(u,v,1-u,1-v));
+const mask=smooth(0,.10,Math.min(u,v,1-u,1-v));
 if(!mask||!rippleTex)return 0;
 let tiles=rippleHeightTiles;
 if(cpuGrid){
@@ -13902,11 +14009,15 @@ vec3 foamAirAt(vec2 p){
   vec2 uv=clamp(((p-vec2(-36.,-20.))/uWaveGrid.zw+.5)/uWaveGrid.xy,.5/uWaveGrid.xy,1.-.5/uWaveGrid.xy);
   return texture2D(uFoamVelocity,vec2(uv.x,uv.y*.5+.5)).rgb;
 }
+float shoreDetailWeight(vec2 p){
+  vec2 edge=min(p-vec2(-36.,-20.),vec2(36.,7.)-p);
+  return smoothstep(0.,1.,min(edge.x/8.,edge.y/4.));
+}
 float plumeOpacity(vec2 p,float cosine,float path){
   if(any(lessThan(p,vec2(-36.,-20.)))||any(greaterThan(p,vec2(36.,7.))))return 0.;
   vec3 air=foamAirAt(p);
   float thickness=min(path,air.b/max(.25,abs(cosine)));
-  return 1.-exp(-min(5.,1.5*air.r*thickness/max(1.e-6,air.b*air.g)));
+  return shoreDetailWeight(p)*(1.-exp(-min(5.,1.5*air.r*thickness/max(1.e-6,air.b*air.g))));
 }
 vec4 smoothFoamFlow(vec2 p){
   // Four hardware bilinear samples reconstruct a C2 cubic B-spline.
@@ -13944,7 +14055,7 @@ float bubbleCoverage(vec2 p,float mass,float fp,float t){
   float fine=1.-smoothstep(.001,.012,foamAirAt(p).g);
   float lace=max(movingLace(p,flow.rg,density,fp,t,fine),.83*max(
     movingLace(p+stretch,flow.rg,density,fp,t,fine),movingLace(p-stretch,flow.rg,density,fp,t,fine)));
-  return max(lace,rim*(1.-exp(-10.*flow.a)));
+  return mix(mass,max(lace,rim*(1.-exp(-10.*flow.a))),shoreDetailWeight(p));
 
 }`;
 const fishWakeSlots=2;
@@ -15347,8 +15458,12 @@ vec3 sandBedPigment(SAND_P vec2 xz,float footprint,float depth,float daylight){
   // Explicit LOD also works in the contact blend's nonuniform control flow.
   float lod=log2(max(1.,footprint*${(SAND_BED_SIZE/SAND_BED_SPAN).toFixed(1)}));
   float cover=textureLod(uSandBedPatch,uv,lod).r;
-  vec3 pigment=mix(vec3(${SAND_BED_DARK}),vec3(${SAND_BED_LIGHT}),cover);
-  float visible=smoothstep(.08,.72,depth)*smoothstep(0.,.09,min(edge.x,edge.y));
+  // The regional grain has the same mean reflectance as the detailed map.
+  // Changing resolution must not turn a submerged bed back into white sand.
+  float regional=.55+.19*(vnoise(xz*.16)-.5);
+  float detailed=smoothstep(0.,.16,min(edge.x,edge.y));
+  vec3 pigment=mix(vec3(${SAND_BED_DARK}),vec3(${SAND_BED_LIGHT}),mix(regional,cover,detailed));
+  float visible=smoothstep(.08,.72,depth);
   return mix(vec3(1.),pigment,daylight*visible);
 }
 vec3 sandColorAt(vec3 base,SAND_P vec2 xz,float footprint,float pixel,float height,float rippleTint,float trace,float daylight){
@@ -16217,7 +16332,7 @@ fragmentShader:`
         // a deep channel on the protected side look like open ocean.
         float reefDepthBlend=wideWater*smoothstep(8.,34.,depth)*vSeaBlend;
         float ocean=mix(vSeaBlend,1.,reefDepthBlend);
-        float shelter=(1.-ocean)*wideWater;
+        float shelter=(1.-ocean)*smoothstep(4.,15.,depth);
         if(uDive>.95&&h>.023)discard;
         float horizon=1.-smoothstep(${lagoonSandHorizon.angle},-viewRay.y);
         float grazing=1.0-smoothstep(.035,.19,-viewRay.y);
@@ -16260,6 +16375,17 @@ fragmentShader:`
         causticOffset*=causticFootprint/(causticFootprint+length(causticOffset));
         vec3 causticPoint=vW+causticOffset*smoothstep(.04,.18,depth);
         vec3 irradiance=lagoonProjectedSun(causticPoint,uSun,uTime);
+        // At the outer caustic cascade keep the long-wave curvature of the
+        // published surface. The paraxial ray Jacobian tends to 1 on a flat sea.
+        vec2 atlasUV=(vW.xz-sunAtlasBounds.xy)/sunAtlasBounds.z;
+        float outside=1.-smoothstep(0.,.14,sunBorder(atlasUV))*(1.-smoothstep(.41,.54,length(atlasUV-.5)));
+        if(outside>.001&&depth>.035&&depth<5.4&&uLagoonSunReady>0.){
+          float e=max(1.,pixelWorld*2.); vec2 off=vec2(e,0.);
+          float bend=(waterStateAt(vW.xz+off).r+waterStateAt(vW.xz-off).r+
+            waterStateAt(vW.xz+off.yx).r+waterStateAt(vW.xz-off.yx).r-4.*waterStateAt(vW.xz).r)/(e*e);
+          irradiance+=outside*uSandFocus*uLagoonSunContrast*(1.-smoothstep(3.55,5.4,depth))
+            *clamp(depth*(1.-1./uLagoonSunIOR)*bend,-.38,.38);
+        }
         // Only direct sunlight is concentrated. The diffuse sky still lights
         // a patch of sand when the neighboring rays converge somewhere else.
         vec3 direct=receive*cloudLight*(max(vec3(0.),1.0+irradiance)*sunVisibility+uNight);
@@ -16303,6 +16429,8 @@ fragmentShader:`
           float cosine=clamp(reflected.y,0.,1.);
           float rms=sqrt(cosine*cosine+(1.-cosine*cosine)*slopeVariance*horizon);
           col=mix(col,atmosphereSkyRadiance(reflected),worldWater*lagoonAirFresnel(rms));
+          vec2 entry=vW.xz-viewRay.xz*depth/max(.001,-viewRay.y);
+          col=mix(col,lagoonOffshoreFoam(col,entry,uAtmosSurfaceLight),worldWater);
         }
         float film=smoothstep(.002,.035,shoreline.g);
         float saturation=shoreline.a*(1.-smoothstep(.04,.19,shoreline.g))*surface;
@@ -16642,7 +16770,7 @@ vertexShader:`
         vec4 state=waterStateAt(pos.xz);
         vec2 uv=pos.xz/64.+.5;
         vec2 edge=min(uv,1.-uv);
-        float rip=ripH(pos.xz)*smoothstep(0.,.035,min(edge.x,edge.y))*smoothstep(.004,.14,state.g);
+        float rip=ripH(pos.xz)*smoothstep(0.,.10,min(edge.x,edge.y))*smoothstep(.004,.14,state.g);
         pos.y=state.r+.06*rip;
         vRip=rip;
         vec4 wp=modelMatrix*vec4(pos,1.);vW=wp.xyz;
@@ -24075,17 +24203,8 @@ p.copy(f.pos);
 if(f.trail){
 reefDisplayCurve(f.trail,f.pos,alpha,p);
 reefDisplayAngles(f.turnTrail,f.swimAngles,alpha,baitDrawAngles);
-if(f.reefNear||f.reefBlocked||t<=reefCollisionGrowingUntil){
-const pitch=baitDrawAngles.z,yaw=baitDrawAngles.y,cp=Math.cos(pitch);
-const up=cp*Math.cos(baitDrawAngles.x);
-reefHeading.set(Math.cos(yaw)*cp,Math.sin(pitch),-Math.sin(yaw)*cp);
-if(reefBodyCast(body,f.s,p.x,p.y,p.z,reefHeading,up,t).fraction<Infinity||
-reefBodyCast(body,f.s,p.x,p.y,p.z,reefHeading,1,t).fraction<Infinity){
-p.copy(f.pos);
-if(reefBodyCast(body,f.s,p.x,p.y,p.z,reefHeading,up,t).fraction<Infinity||
-reefBodyCast(body,f.s,p.x,p.y,p.z,reefHeading,1,t).fraction<Infinity)baitDrawAngles.copy(f.swimAngles);
-}
-}
+if(f.reefNear||f.reefBlocked||t<=reefCollisionGrowingUntil)
+clearBaitDisplayPose(f,body,p,baitDrawAngles,t);
 orientSwimmer(baitDummy.quaternion,baitDrawAngles.y+Math.PI*.5,baitDrawAngles.z,baitDrawAngles.x,1);
 }else{
 const yaw=Math.atan2(-f.vel.z,f.vel.x),yawStep=angleDelta(f.yaw,yaw);
@@ -26337,6 +26456,19 @@ a.x*wa+b.x*wb+c.x*wc+d.x*wd,
 reefWrapNear(a.y,b.y)*wa+b.y*wb+cy*wc+dy*wd,
 a.z*wa+b.z*wb+c.z*wc+d.z*wd);
 }
+function clearBaitDisplayPose(f,body,p,angles,t){
+function blocked(){
+const pitch=angles.z,yaw=angles.y,cp=Math.cos(pitch);
+reefHeading.set(Math.cos(yaw)*cp,Math.sin(pitch),-Math.sin(yaw)*cp);
+return reefBodyCast(body,f.s,p.x,p.y,p.z,reefHeading,cp*Math.cos(angles.x),t).fraction<Infinity||
+reefBodyCast(body,f.s,p.x,p.y,p.z,reefHeading,1,t).fraction<Infinity;
+}
+if(!blocked())return;
+p.copy(f.pos);
+if(!blocked())return;
+angles.x=f.swimAngles.x;angles.z=f.swimAngles.z;
+if(blocked())angles.y=f.swimAngles.y;
+}
 function interpolateReefSwimmers(t){
 const alpha=clamp(reefSwimCarry/reefSwimTick,0,1);
 drawBait(reefSwimRenderDt,t,baitReefModel.body,true,alpha);
@@ -27545,19 +27677,22 @@ document.getElementById('habitat-redo')?.addEventListener('click',()=>typeof hab
 }
 }
 const OFFSHORE_KINDS={
-orca:{name:'虎鲸',rarity:'SSR',scales:[1.31,1.08,.81],counts:[1,2,3],pod:[.23,.83],duration:[23,7],z:[30,2.9],y:[-1.49,-.28],
+orca:{name:'虎鲸',rarity:'SSR',scales:[1.31,1.08,.81],counts:[1,2,3],pod:[.23,.83],duration:[162,22],z:[30,2.9],y:[-1.49,-.28],
 sink:.82,lag:.050,side:[0,2.1,-2.0],drop:.18,cooldown:[280,210]},
-dolphin:{name:'宽吻海豚',rarity:'SR',scales:[1,.93,.86,.78],counts:[2,3,4],pod:[.30,.75],duration:[34,8],z:[28.4,1.4],y:[-1.02,-.24],
+dolphin:{name:'宽吻海豚',rarity:'SR',scales:[1,.93,.86,.78],counts:[2,3,4],pod:[.30,.75],duration:[190,24],z:[28.4,1.4],y:[-1.02,-.24],
 sink:.30,lag:.032,side:[0,1.25,-1.15,2.35],drop:.10,cooldown:[150,150]}
 };
 function offshoreMotion(event,u,index=0){
 const kind=OFFSHORE_KINDS[event.kind??'orca'];
 const turn=event.direction;
-const age=u-kind.lag*index;
-const x=turn*(-48+96*age);
-const z=event.z+2.6*Math.sin(Math.PI*age)+kind.side[index];
-const y=event.y+.27*Math.sin(age*Math.PI*4-index*.6)-kind.drop*index;
-return {x,y,z,dx:96*turn,dy:.27*Math.PI*4*Math.cos(age*Math.PI*4-index*.6),dz:2.6*Math.PI*Math.cos(Math.PI*age)};
+const span=lagoonPassCourse.end-lagoonPassCourse.start;
+const age=u-kind.lag*96*index/span;
+const distance=turn>0?lagoonPassCourse.start+span*age:lagoonPassCourse.end-span*age;
+const lateral=event.z-kind.z[0]+kind.side[index]+.8*Math.sin(Math.PI*age);
+const lane=lagoonPassCourse.point(distance,lateral);
+const phase=age*span*Math.PI/24-index*.6;
+const y=event.y+.27*Math.sin(phase)-kind.drop*index;
+return {x:lane.x,y,z:lane.z,dx:turn*span*lane.dx,dy:.27*span*Math.PI/24*Math.cos(phase),dz:turn*span*lane.dz};
 }
 function offshoreOrca(){
 const root=new THREE.Group(), body=new THREE.Group();
@@ -27720,7 +27855,7 @@ else root.rotation.set(0,Math.atan2(m.dx,m.dz),0,'YXZ');
 poseOffshore(e.kind,model,i,u,m,t);
 root.visible=true;
 }
-if(e.age>=e.duration*(1.025+(e.count-1)*spec.lag)){
+if(e.age>=e.duration*(1+96*(.025+(e.count-1)*spec.lag)/(lagoonPassCourse.end-lagoonPassCourse.start))){
 for(let i=0;i<e.count;i++)scene.remove(offshore.models[i].root);
 offshore.active=null;
 offshore.next=offshore.elapsed+spec.cooldown[0]+rand(0,1)*spec.cooldown[1];
