@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>泻湖水族馆 | v39.9</title>
-<meta name="lagoon-release" content="v39.9">
+<title>泻湖水族馆 | v40.0</title>
+<meta name="lagoon-release" content="v40.0">
 <style>
 :root{
   --glass-bg:rgba(249,253,252,.66);
@@ -280,8 +280,6 @@ body.tool-active :is(#wildlife-toast,.lagoon-toast){top:calc(env(safe-area-inset
 }
 #tod::-moz-range-track{width:8px;border-radius:var(--glass-r-pill);background:var(--glass-recess);border:1px solid rgba(255,255,255,.78)}
 #tod::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--glass-thumb);border:1px solid var(--glass-border);box-shadow:var(--glass-thumb-shadow)}
-#meniscus{position:fixed;inset:0;z-index:4;pointer-events:none;opacity:0;
-  background:linear-gradient(to bottom,rgba(255,255,255,0) 30%,rgba(230,255,250,.85) 78%,rgba(160,230,220,.95) 100%)}
 #boot{
   position:fixed;inset:0;z-index:30;display:grid;place-items:end center;
   padding:0 24px max(34px,calc(env(safe-area-inset-bottom) + 22px));
@@ -1092,7 +1090,6 @@ SOFTWARE.</pre></details><button value="close">Retour au lagon</button></section
 </div>
 <div id="shark-load-notice" hidden role="status">鲨鱼模型加载失败<button id="shark-load-retry" type="button">重试</button></div>
 <div id="warm"></div><div id="uwtint"></div>
-<div id="meniscus"></div>
 <div id="todWrap">
   <svg viewBox="0 0 24 24"><path d="M19.5 15.5A8.5 8.5 0 1 1 8.5 4.5a7 7 0 1 0 11 11z" fill="#3d5a99"/></svg>
   <input id="tod" type="range" min="0" max="1" step="0.001" value="0.16" aria-label="time">
@@ -8630,6 +8627,7 @@ const {fishWakeSample,fishWakeTransmission}=lagoonFishWakeNodes(bindings);
 const cloudSun=bindings.uniform('uAtmosSun','vec3'),cloudSolar=bindings.uniform('uAtmosDirect','vec3');
 const vWorld = bindings.varying('vWorld', 'vec3');
 const shade = Fn( () => {
+lagoonClipDomeSurface(bindings,shared,vWorld,true);
 const gl_FragColor = vec4( vec4( 0. ) ).toVar();
 const oceanEdge=openWaterEdge(vWorld.xz);
 const state=shared.waterStateAt(vWorld.xz).toVar();
@@ -9006,6 +9004,7 @@ const h = float( uRipple.sample( uv ).r );
 return mix( h, h.mul( 2.0 ).sub( 1.0 ), uCpu );
 }, { p: 'vec2', return: 'float' } );
 const shade = Fn( () => {
+lagoonClipDomeSurface(bindings,shared,vW,true);
 const gl_FragColor = vec4( vec4( 0. ) ).toVar();
 const oceanEdge = float( openWaterEdge( vW.xz ) );
 const ray = vec3( normalize( vW.sub( cameraPosition ) ) );
@@ -9612,6 +9611,19 @@ return gl_Position;
 } );
 return shade();
 }
+function lagoonClipDomeSurface(bindings,shared,point,topside){
+const {Discard,If,cameraPosition,length,normalize,smoothstep}=THREE.TSL;
+const radius=bindings.uniform('uDomeClip','float');
+If(radius.greaterThan(0),()=>{
+const ray=point.sub(cameraPosition).toVar();
+If(length(ray).lessThan(radius),()=>Discard());
+const port=cameraPosition.add(normalize(ray).mul(radius)).toVar();
+const state=shared.waterStateAt(port.xz).toVar();
+const ripple=shared.lagoonRippleTap(port.xz).x;
+const height=state.r.add(ripple.mul(.06,smoothstep(.004,.14,state.g)));
+If(topside?port.y.lessThan(height):port.y.greaterThanEqual(height),()=>Discard());
+});
+}
 function lagoonWaterFragmentNodes(bindings, shared){
 const { Discard, Fn, If, add, cameraPosition, clamp, div, dot, exp, float, fwidth, length, max, min, mix, mul, normalGeometry, normalize, pow, reflect, refract, select, smoothstep, step, sub, vec2, vec3, vec4 } = THREE.TSL;
 const { lagoonCloudLight, lagoonSunVisibility, lagoonEncode, lagoonTone, atmosphereSkyRadiance, lagoonWaterDistanceFade, baseTerrainH, distantWater, openWaterEdge, lagoonIOR, lagoonWaterFresnel, lagoonGalaxy, lagoonInterfaceSpectrumPair, lagoonInterfaceRipple, planktonLight, planktonColor, inSandGrid, sandHeightAt, sunInterfaceCoverage, sunInterfaceAt, weatherRainSlope } = shared;
@@ -9635,6 +9647,7 @@ const h = float( uRipple.sample( uv ).r );
 return mix( h, h.mul( 2.0 ).sub( 1.0 ), uCpu );
 }, { p: 'vec2', return: 'float' } );
 const shade = Fn( () => {
+lagoonClipDomeSurface(bindings,shared,vW,false);
 const gl_FragColor = vec4( vec4( 0. ) ).toVar();
 const oceanEdge = float( openWaterEdge( vW.xz ) );
 const ray = vec3( normalize( vW.sub( cameraPosition ) ) );
@@ -16954,6 +16967,17 @@ scene.background=oldBackground;
 hidden.forEach((o,i)=>{o.visible=previousVisibility[i];});
 }
 }
+const lagoonDomeClip={value:0};
+const lagoonDomeGLSL=ripple=>`
+  bool lagoonDomeReject(vec3 point,bool topside){
+    if(uDomeClip<=0.)return false;
+    vec3 ray=point-cameraPosition;
+    if(length(ray)<uDomeClip)return true;
+    vec3 port=cameraPosition+normalize(ray)*uDomeClip;
+    vec2 state=waterStateAt(port.xz).rg,edge=.5-abs(port.xz/64.);
+    float h=state.x+.06*(${ripple})*smoothstep(.004,.14,state.y);
+    return topside?port.y<h:port.y>=h;
+  }`;
 const waterUniforms={
 ...visibleWaterUniforms,...planktonUniforms,...cloudShadowUniforms,...lagoonLightVisibilityUniforms,
 uSandHeight:sandHeightUniform,uTime:timeU,uOceanRegion:lagoonOceanRegion,uWaterDistance:lagoonDistance,uRipple:{value:null},uFishImpactActive:fishImpactActiveU,uCpu:{value:cpuGrid?1:0},uNight:{value:0},
@@ -16963,13 +16987,13 @@ uSunPins:{value:1},...lagoonAtmosphereUniforms,
 uLagoonSunSurface:lagoonProjectedSunUniforms.uLagoonSunSurface,
 uLagoonSunReady:lagoonProjectedSunUniforms.uLagoonSunReady,
 ...projectedSunBounds,
-uLagoonShortWaves:lagoonProjectedSunUniforms.uLagoonShortWaves
+uLagoonShortWaves:lagoonProjectedSunUniforms.uLagoonShortWaves,uDomeClip:lagoonDomeClip
 };
 let waterSurface,nightSurface,daySurface,lagoonCompiling=false;
-function showSubmergedSurface(clearance){
-waterSurface.visible=clearance<.065;
-daySurface.visible=clearance>-.065&&waterUniforms.uNight.value<.995;
-nightSurface.visible=clearance>-.065&&waterUniforms.uNight.value>0.008;
+function showSubmergedSurface(clearance,overlap=.065){
+waterSurface.visible=clearance<overlap;
+daySurface.visible=clearance>-overlap&&waterUniforms.uNight.value<.995;
+nightSurface.visible=clearance>-overlap&&waterUniforms.uNight.value>0.008;
 }
 {
 const geo=new THREE.PlaneGeometry(110,110,192,192);
@@ -17011,6 +17035,7 @@ vertexShader:`
 fragmentShader:`
       varying vec3 vW;varying float vRip;
       uniform float uTime;uniform sampler2D uRipple;
+      uniform float uDomeClip;
       uniform float uCpu;uniform float uNight;uniform float uMirrorReady,uSunPins;
       uniform sampler2D uMirror;uniform mat4 uMirrorVP;
       uniform sampler2D uLagoonSunSurface;uniform float uLagoonSunReady;
@@ -17036,7 +17061,13 @@ fragmentShader:`
       ${GLSL_NOISE}
       ${GLSL_WATER_FOAM}
       ${GLSL_PLANKTON_OPTICS}
+      ${lagoonDomeGLSL('ripH(port.xz)*smoothstep(0.,.10,min(edge.x,edge.y))')}
       void main(){
+        #ifdef LAGOON_NIGHT_SURFACE
+        if(lagoonDomeReject(vW,true))discard;
+        #else
+        if(lagoonDomeReject(vW,false))discard;
+        #endif
         float oceanEdge=openWaterEdge(vW.xz);
         vec3 ray=normalize(vW-cameraPosition);
         if(oceanEdge>=1.0){
@@ -17186,7 +17217,7 @@ transparent:true,depthWrite:false,
 uniforms:{uSandHeight:sandHeightUniform,uTime:timeU,uOceanRegion:lagoonOceanRegion,uNight:waterUniforms.uNight,uBehind:screen,uSize:{value:size},
 ...visibleWaterUniforms,uRipple:waterUniforms.uRipple,
 uFishImpactActive:fishImpactActiveU,
-uCpu:waterUniforms.uCpu,uSun:waterUniforms.uSun,uSunColor:waterUniforms.uSunColor,
+uCpu:waterUniforms.uCpu,uSun:waterUniforms.uSun,uSunColor:waterUniforms.uSunColor,uDomeClip:lagoonDomeClip,
 uSunPins:waterUniforms.uSunPins,...lagoonAtmosphereUniforms,...fishWakeUniforms,
 uLagoonShortWaves:waterUniforms.uLagoonShortWaves,
 ...cloudShadowUniforms,...lagoonLightVisibilityUniforms},
@@ -17218,6 +17249,7 @@ fragmentShader:`
       uniform mat4 projectionMatrix;
       uniform sampler2D uBehind,uRipple;
       uniform float uNight,uCpu,uTime,uSunPins;uniform vec2 uSize;
+      uniform float uDomeClip;
       uniform vec3 uSun,uSunColor;
       varying vec3 vWorld;
       ${GLSL_LAGOON_WAVES}
@@ -17232,7 +17264,9 @@ fragmentShader:`
       ${GLSL_NOISE}
       ${GLSL_WATER_FOAM}
       ${GLSL_FISH_WAKE}
+      ${lagoonDomeGLSL('lagoonRippleTap(port.xz).x')}
       void main(){
+        if(lagoonDomeReject(vWorld,true))discard;
         float oceanEdge=openWaterEdge(vWorld.xz);
         vec4 state=waterStateAt(vWorld.xz);
         float depth=state.g;
@@ -23263,6 +23297,12 @@ music.startAt+=aeroBarLength;
 let viewYaw=0,viewPitch=-.8;
 const eyeForward=new V3(),eyeLook=new V3(),eyeDelta=new V3();
 const CAMERA_WATER_SCALE=1.10,CAMERA_ZOOM_GAIN=2.85;
+const lagoonCameraHousing={
+radius:.1016,focalLength:.014,fNumber:1.8,focusDistance:1.2,
+waterIOR:1.333,waterCapillaryLength:.0027,drainSeconds:2.4,
+droplets:[[-.33,.24,.0036],[.26,.45,.0028],[.44,-.06,.0022]],
+entryBubbles:9,acousticHysteresis:.065
+};
 const cameraClearance=.24;
 const cameraRestRadius=lagoonPlayBounds.radius-2;
 const cameraRestHigh=lagoonPlayBounds.maxHeight-1.5,cameraRestLow=lagoonPlayBounds.minHeight+.6;
@@ -23283,6 +23323,11 @@ applyPose();
 }
 function cameraFloorAt(x,z){
 let bed=terrainH(x,z);
+const r=lagoonCameraHousing.radius;
+for(let i=0;i<8;i++){
+const angle=i*Math.PI/4;
+bed=Math.max(bed,terrainH(x+r*Math.cos(angle),z+r*Math.sin(angle))+r-cameraClearance);
+}
 const t=typeof timeU!=='undefined'?timeU.value:undefined;
 if(typeof reefFoundationHeightAt==='function')bed=Math.max(bed,reefFoundationHeightAt(x,z,t));
 if(typeof visitReefFlowVolumes==='function'&&t!==undefined){
@@ -23653,18 +23698,21 @@ document.addEventListener('touchmove',e=>{if(!e.target.closest?.('dialog,#lagoon
 document.addEventListener('gesturestart',e=>e.preventDefault());
 let diveMode='above';
 let uwFactor=0,wetSide=0;
-const meniscusEl=document.getElementById('meniscus');
 const uwtintEl=document.getElementById('uwtint');
+let lagoonLensEmergence=-Infinity;
 function syncWaterline(verticalSpeed=0){
-const y=camera.position.y;
+const t=typeof timeU==='undefined'?0:timeU.value;
+const y=typeof lagoonSurfaceClearance==='function'?lagoonSurfaceClearance(camera.position,t):camera.position.y;
 const prevDive=diveMode;
 diveMode=y<0?'under':'above';
 uwFactor=1.0-smooth(-.32,.10,y);
 if(diveMode!==prevDive&&typeof updateToolStatus==='function')updateToolStatus();
 if(typeof syncLagoonBirdMute==='function')syncLagoonBirdMute();
-const side=y<-.065?-1:y>.065?1:0;
+const threshold=lagoonCameraHousing.acousticHysteresis;
+const side=y<-threshold?-1:y>threshold?1:0;
 if(side!==0&&wetSide!==side){
 const crossed=wetSide!==0;wetSide=side;
+lagoonLensEmergence=crossed&&side>0?t:-Infinity;
 if(crossed&&typeof bubbleBurst==='function'){
 if(side<0)bubbleBurst();
 crossingSound(side<0,verticalSpeed);
@@ -23695,9 +23743,10 @@ snow.renderOrder=4;snow.frustumCulled=false;scene.add(snow);
 const BUB_N=150,bubPos=new Float32Array(BUB_N*3),bubSpd=new Float32Array(BUB_N);
 function resetBubble(i,nearCam){
 if(nearCam&&camera){
-bubPos[i*3]=camera.position.x+rand(-1.2,1.2);
-bubPos[i*3+1]=camera.position.y+rand(-0.7,0.3);
-bubPos[i*3+2]=camera.position.z+rand(-1.2,1.2);
+const r=lagoonCameraHousing.radius,d=2*r;
+bubPos[i*3]=camera.position.x+d*Math.sin(viewYaw)+rand(-r,r);
+bubPos[i*3+1]=camera.position.y+rand(-d,-r);
+bubPos[i*3+2]=camera.position.z-d*Math.cos(viewYaw)+rand(-r,r);
 }else{
 bubPos[i*3]=rand(-16,16);bubPos[i*3+1]=rand(-3.6,-0.2);bubPos[i*3+2]=rand(-5,17);
 }
@@ -23711,12 +23760,13 @@ opacity:0,depthWrite:false,color:0xd8fff6,sizeAttenuation:true});
 const bubbles=new THREE.Points(bubGeo,bubMat);
 bubbles.renderOrder=4;bubbles.frustumCulled=false;scene.add(bubbles);
 function bubbleBurst(){
+const count=lagoonCameraHousing.entryBubbles;
 if(typeof lagoonParticles!=='undefined'&&lagoonParticles){
 const p=camera.position;
-lagoonParticles.burst(p.x,p.y-.12,p.z);
+lagoonParticles.burst(p.x,p.y-lagoonCameraHousing.radius,p.z,count);
 return;
 }
-for(let i=0;i<55;i++)resetBubble(i,true);
+for(let i=0;i<count;i++)resetBubble(i,true);
 bubGeo.attributes.position.needsUpdate=true;
 }
 const underwaterAmbient=new THREE.Color(.032,.050,.054);
@@ -23771,6 +23821,7 @@ base.z+uniformSH*(nightAmbient.b*twilightLighting.moon+underwaterAmbient.b*uwFac
 lagoonSkyLight.intensity=11*(1-.24*weatherShade)*(1-.4*nightK);
 }
 function updateDiveEnv(dt,t){
+syncWaterline();
 const weatherShade=lagoonWeatherState.shade*(1-nightK);
 updateWeatherRain(t,lagoonWeatherState);
 const rain=cloudShadowUniforms.uWeatherRainLocal.value;
@@ -23780,7 +23831,8 @@ lagoonAtmosphereUniforms.uAtmosAir.value.set(atmosphereWeatherExtinction(visibil
 lagoonAtmosphereUniforms.uAtmosDive.value=uwFactor;
 lagoonAtmosphereUniforms.uAtmosDirect.value.copy(atmosphereIrradiance.direct);
 if(skyMat)skyMat.uniforms.uDive.value=uwFactor;
-showSubmergedSurface(lagoonSurfaceClearance(camera.position,t));
+const clearance=lagoonSurfaceClearance(camera.position,t);
+showSubmergedSurface(clearance,lagoonCameraHousing.radius);
 if(terrainMat)terrainMat.uniforms.uDive.value=uwFactor;
 const day=smooth(-.004,.016,atmosphereSolarElevation);
 updateLagoonSkyLight(day,weatherShade);
@@ -23816,7 +23868,6 @@ if(bubPos[i*3+1]>-0.08)resetBubble(i,false);
 bubGeo.attributes.position.needsUpdate=true;
 }
 uwtintEl.style.opacity=(uwFactor*0.035).toFixed(3);
-meniscusEl.style.opacity=(.18*Math.exp(-Math.abs(camera.position.y)*12)).toFixed(3);
 }
 let timeOfDay=.16,nightK=0;
 const moonDir=new V3(.35,.62,.55).normalize();
@@ -33130,9 +33181,6 @@ d[2]*day+t[2]*twilight+n[2]*night
 }
 function makeLagoonPicturePass(){
 const native=Boolean(renderer.backend?.isWebGPUBackend);
-const size=new THREE.Vector2(),origin=new THREE.Vector2();
-const world=new THREE.Scene(),eye=new THREE.OrthographicCamera(-1,1,1,-1,0,2);
-eye.position.z=1;
 const input={source:{value:null},curve:{value:new THREE.Vector3()},
 shadow:{value:new THREE.Vector3()},highlight:{value:new THREE.Vector3()}};
 const flags={depthTest:false,depthWrite:false,toneMapped:false};
@@ -33174,6 +33222,20 @@ fragmentShader:`varying vec2 vUV;
         }`
 });
 }
+const {capture,present}=makeLagoonDisplayPass(material,input.source);
+return {
+capture,
+present(look,elevation){
+writeLagoonPictureLook(input,look,elevation);
+present();
+}
+};
+}
+function makeLagoonDisplayPass(material,source){
+const native=Boolean(renderer.backend?.isWebGPUBackend);
+const size=new THREE.Vector2(),origin=new THREE.Vector2();
+const world=new THREE.Scene(),eye=new THREE.OrthographicCamera(-1,1,1,-1,0,2);
+eye.position.z=1;
 const quad=native?new THREE.QuadMesh(material):null;
 if(!quad){
 const screen=new THREE.Mesh(new THREE.PlaneGeometry(2,2),material);
@@ -33183,19 +33245,19 @@ world.add(screen);
 return {
 capture(){
 if(native){
-input.source.value=renderer._getFrameBufferTarget().texture;
+source.value=renderer._getFrameBufferTarget().texture;
 return;
 }
 renderer.getDrawingBufferSize(size);
-const source=input.source.value;
-if(!source||source.image.width!==size.x||source.image.height!==size.y){
-source?.dispose();
-input.source.value=new THREE.FramebufferTexture(size.x,size.y);
+const previous=source.value;
+if(!previous||previous.image.width!==size.x||previous.image.height!==size.y){
+previous?.dispose();
+source.value=new THREE.FramebufferTexture(size.x,size.y);
+source.value.minFilter=source.value.magFilter=THREE.LinearFilter;
 }
-renderer.copyFramebufferToTexture(input.source.value,origin);
+renderer.copyFramebufferToTexture(source.value,origin);
 },
-present(look,elevation){
-writeLagoonPictureLook(input,look,elevation);
+present(){
 const clear=renderer.autoClear,output=renderer.outputColorSpace;
 renderer.autoClear=false;
 if(native)renderer.outputColorSpace=THREE.ColorManagement.workingColorSpace;
@@ -33258,6 +33320,207 @@ const world=new THREE.Scene(),quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),m
 quad.layers.set(lagoonLightCasterLayer);
 quad.frustumCulled=false;world.add(quad);
 return world;
+}
+const lagoonDomeColumns=32;
+const lagoonDomeDiffuseAzimuth=[(1-Math.sqrt(.6))*.5,.5,(1+Math.sqrt(.6))*.5];
+const lagoonDomeRay=new THREE.Vector3();
+let lagoonLensPass,lagoonLensLine=false,lagoonLensWet=0;
+const lagoonLensRows=new Uint16Array(lagoonDomeColumns*4);
+const lagoonLensProfile=new THREE.DataTexture(lagoonLensRows,lagoonDomeColumns,1,THREE.RGBAFormat,THREE.HalfFloatType);
+lagoonLensProfile.minFilter=lagoonLensProfile.magFilter=THREE.LinearFilter;
+function lagoonLensBlurDiameter(distance,projectionY,lens=lagoonCameraHousing){
+const {focalLength:f,fNumber,focusDistance:focus}=lens;
+const aperture=f/fNumber,imageDistance=f*focus/(focus-f);
+const blur=aperture*imageDistance*Math.abs(1/distance-1/focus);
+const sensorHeight=2*imageDistance/projectionY;
+return blur/sensorHeight;
+}
+function lagoonDomeColumn(eye,u,height,lens=lagoonCameraHousing){
+const projection=eye.projectionMatrix.elements;
+const localX=(2*u-1+projection[8])/projection[0];
+const gap=v=>{
+const ray=lagoonDomeRay.set(localX,(2*v-1+projection[9])/projection[5],-1)
+.transformDirection(eye.matrixWorld);
+const {x,y,z}=eye.position,r=lens.radius;
+return y+r*ray.y-height(x+r*ray.x,z+r*ray.z);
+};
+let low=-.25,high=1.25,g0=gap(low),g1=gap(high);
+if(g0*g1>=0)return [g0>=0?-1:2,0,0,0];
+for(let i=0;i<13;i++){
+const v=(low+high)*.5,g=gap(v);
+if(g*g0>0){low=v;g0=g;}else{high=v;g1=g;}
+}
+const v=(low+high)*.5;
+const distance=lens.radius/Math.hypot(localX,(2*v-1+projection[9])/projection[5],1);
+const blur=lagoonLensBlurDiameter(distance,projection[5],lens);
+const refraction=(lens.waterIOR-1)*lens.waterCapillaryLength*projection[5]/(2*distance);
+gap(v);
+const {x,y,z}=lagoonDomeRay,e=lens.waterCapillaryLength;
+const px=eye.position.x+x*lens.radius,pz=eye.position.z+z*lens.radius;
+const dx=(height(px+e,pz)-height(px-e,pz))/(2*e),dz=(height(px,pz+e)-height(px,pz-e))/(2*e);
+return [v,blur,refraction*Math.sign(g1-g0),Math.abs(y-x*dx-z*dz)/Math.hypot(dx,1,dz)];
+}
+function lagoonLensDrain(now,emergence,lens=lagoonCameraHousing){
+return Math.max(0,1-Math.max(0,now-emergence)/lens.drainSeconds);
+}
+function renderLagoonThroughDome(t){
+const radius=lagoonCameraHousing.radius,clearance=lagoonSurfaceClearance(camera.position,t);
+const close=visibleWater&&Math.abs(clearance)<2*radius;
+lagoonLensLine=false;
+if(close){
+const height=(x,z)=>visibleWater.height(x,z,t);
+for(let i=0;i<lagoonDomeColumns;i++){
+const sample=lagoonDomeColumn(camera,i/(lagoonDomeColumns-1),height);
+const [v,blur]=sample;
+const k=i*4;
+for(let j=0;j<4;j++)lagoonLensRows[k+j]=THREE.DataUtils.toHalfFloat(sample[j]);
+lagoonLensLine ||= v+blur/2>=0&&v-blur/2<=1;
+}
+if(lagoonLensLine)lagoonLensProfile.needsUpdate=true;
+}
+lagoonLensWet=clearance>0?lagoonLensDrain(t,lagoonLensEmergence):0;
+const skyDive=skyMat.uniforms.uDive.value;
+lagoonDomeClip.value=close?radius:0;
+if(lagoonLensLine)skyMat.uniforms.uDive.value=0;
+try{
+renderer.render(scene,camera);
+}finally{
+lagoonDomeClip.value=0;
+skyMat.uniforms.uDive.value=skyDive;
+}
+}
+function makeLagoonLensPass(){
+const {radius,waterIOR,droplets}=lagoonCameraHousing;
+const drops=droplets.map(()=>new THREE.Vector3());
+const input={source:{value:null},profile:{value:lagoonLensProfile},
+lens:{value:new THREE.Vector3()},drops:{value:drops}};
+const flags={depthTest:false,depthWrite:false,toneMapped:false,name:'LagoonCameraDome'};
+let material;
+if(renderer.isWebGPURenderer){
+const {Fn,If,abs,asin,clamp,length,max,min,mix,smoothstep,sRGBTransferEOTF,sRGBTransferOETF,uniform,uniformTexture,uv,vec2,vec4}=THREE.TSL;
+const source=uniformTexture(new THREE.Texture()),profile=uniformTexture(lagoonLensProfile);
+const lens=uniform(input.lens.value),bounds=drops.map(drop=>uniform(drop));
+const sample=p=>source.sample(p.flipY())
+.onReference(()=>source).onRenderUpdate(()=>input.source.value).rgb;
+material=new THREE.NodeMaterial();
+material.setValues(flags);
+material.fragmentNode=Fn(()=>{
+const p=(renderer.backend.isWebGPUBackend?uv().flipY():uv()).toVar();
+const line=profile.sample(vec2(p.x.mul(lagoonDomeColumns-1).add(.5).div(lagoonDomeColumns),.5)).toVar();
+If(lens.y.greaterThan(0),()=>{
+for(const drop of bounds){
+const d=p.sub(drop.xy).mul(vec2(lens.x,1)).div(drop.z).toVar();
+const r=length(d).toVar();
+If(r.lessThan(1),()=>p.subAssign(d.mul(waterIOR-1,drop.z,r.mul(r).oneMinus().sqrt()).div(vec2(lens.x,1))));
+}
+});
+const color=sample(p).toVar();
+const half=line.y.mul(.5).toVar();
+const d=p.y.sub(line.x).toVar();
+If(lens.z.greaterThan(0).and(abs(d).lessThan(half)),()=>{
+const u=d.div(half).toVar();
+const arc=max(0,u.mul(u).oneMinus()).sqrt().toVar();
+const air=asin(u).add(u.mul(arc)).div(Math.PI).add(.5).toVar();
+const moment=arc.mul(arc,arc,2/(3*Math.PI)).toVar();
+const shift=u.mul(arc,line.z);
+const ci=clamp(line.w.mul(arc).add(max(0,line.w.mul(line.w).oneMinus()).sqrt().mul(abs(u))),.0001,1).toVar();
+const interfaceColor=(eta,side,coverage)=>{
+const offset=moment.mul(half).div(max(coverage,.0001));
+const distance=max(0,d.mul(side).add(offset,shift.mul(side)));
+const transmitted=sRGBTransferEOTF(sample(vec2(p.x,line.x.add(distance.mul(side)))));
+const ct=max(0,ci.mul(ci).oneMinus().mul(eta*eta).oneMinus()).sqrt();
+const d1=ci.mul(eta),d2=ct.mul(eta);
+const rs=d1.sub(ct).div(d1.add(ct)),rp=ci.sub(d2).div(ci.add(d2));
+const fresnel=rs.mul(rs).add(rp.mul(rp)).mul(.5);
+const reflectedY=line.x.add(max(half,ci.mul(lens.z)).mul(side)).sub(d).toVar();
+const valid=smoothstep(half,half.mul(2),min(reflectedY,reflectedY.oneMinus()));
+const interior=mix(line.x,side>0?1:0,2/3);
+const radiance=(x,y)=>sRGBTransferEOTF(sample(vec2(x,y)));
+const reflection=radiance(p.x,reflectedY).toVar();
+If(valid.lessThan(1),()=>{
+const [west,mid,east]=lagoonDomeDiffuseAzimuth;
+const diffuse=radiance(west,interior.sub(half)).add(radiance(east,interior.add(half)))
+.mul(5/18).add(radiance(mid,interior).mul(4/9));
+reflection.assign(mix(diffuse,reflection,valid));
+});
+return mix(transmitted,reflection,fresnel.mul(arc));
+};
+const interfaceFilm=mix(interfaceColor(waterIOR,-1,air.oneMinus()),interfaceColor(1/waterIOR,1,air),air);
+color.assign(sRGBTransferOETF(interfaceFilm));
+});
+return vec4(color,1);
+})();
+}else{
+material=new THREE.ShaderMaterial({...flags,uniforms:input,
+vertexShader:'varying vec2 vUV;void main(){vUV=uv;gl_Position=vec4(position.xy,0.,1.);}',
+fragmentShader:`varying vec2 vUV;
+        uniform sampler2D source,profile;
+        uniform vec3 lens,drops[${drops.length}];
+        vec3 radiance(float x,float y){return sRGBTransferEOTF(texture2D(source,vec2(x,y))).rgb;}
+        float fresnel(float eta,float ci){
+          float ct=sqrt(max(0.,1.-eta*eta*(1.-ci*ci)));
+          float rs=(eta*ci-ct)/(eta*ci+ct),rp=(ci-eta*ct)/(ci+eta*ct);
+          return .5*(rs*rs+rp*rp);
+        }
+        vec3 interfaceColor(vec2 p,float side,float coverage,float moment,float ci,float arc,float shift,vec2 edge){
+          float halfWidth=edge.y,d=p.y-edge.x;
+          float offset=moment*halfWidth/max(.0001,coverage);
+          float distanceToLine=max(0.,d*side+offset+shift*side);
+          vec3 transmitted=radiance(p.x,edge.x+side*distanceToLine);
+          float reflectedY=edge.x+side*max(halfWidth,ci*lens.z)-d;
+          // The reflected pupil must fit inside the available framebuffer.
+          float valid=smoothstep(halfWidth,2.*halfWidth,min(reflectedY,1.-reflectedY));
+          float interior=mix(edge.x,step(0.,side),2./3.);
+          vec3 reflection=radiance(p.x,reflectedY);
+          if(valid<1.){
+            vec3 diffuse=(radiance(${lagoonDomeDiffuseAzimuth[0]},interior-halfWidth)
+              +radiance(${lagoonDomeDiffuseAzimuth[2]},interior+halfWidth))*5./18.+radiance(.5,interior)*4./9.;
+            reflection=mix(diffuse,reflection,valid);
+          }
+          float eta=side<0.?${waterIOR}:${1/waterIOR};
+          return mix(transmitted,reflection,fresnel(eta,ci)*arc);
+        }
+        void main(){
+          vec2 p=vUV;
+          vec4 line=texture2D(profile,vec2((p.x*${lagoonDomeColumns-1}.+.5)/${lagoonDomeColumns}.,.5));
+          if(lens.y>0.)for(int i=0;i<${drops.length};i++){
+            vec3 drop=drops[i];vec2 aspect=vec2(lens.x,1.);
+            vec2 d=(p-drop.xy)*aspect/drop.z;
+            float r=length(d);
+            if(r<1.)p-=d*${waterIOR-1}*drop.z*sqrt(1.-r*r)/aspect;
+          }
+          vec3 color=texture2D(source,p).rgb;
+          float halfWidth=.5*line.y,d=p.y-line.x;
+          if(lens.z>0.&&abs(d)<halfWidth){
+            float u=d/halfWidth;
+            float arc=sqrt(max(0.,1.-u*u));
+            float air=.5+(asin(u)+u*arc)/${Math.PI};
+            float moment=(2./(3.*${Math.PI}))*arc*arc*arc,shift=u*arc*line.z;
+            float ci=clamp(line.w*arc+sqrt(max(0.,1.-line.w*line.w))*abs(u),.0001,1.);
+            vec3 w=interfaceColor(p,-1.,1.-air,moment,ci,arc,shift,vec2(line.x,halfWidth));
+            vec3 a=interfaceColor(p, 1.,   air,moment,ci,arc,shift,vec2(line.x,halfWidth));
+            color=sRGBTransferOETF(vec4(mix(w,a,air),1.)).rgb;
+          }
+          gl_FragColor=vec4(color,1.);
+        }`
+});
+}
+const pass=makeLagoonDisplayPass(material,input.source);
+return (wet,line)=>{
+const projectionY=camera.projectionMatrix.elements[5];
+input.lens.value.set(camera.aspect,wet,line?projectionY:0);
+if(wet>0)drops.forEach((drop,i)=>{
+const [x,y,metres]=droplets[i];
+drop.set(.5+.5*x,.5+.5*(y-((1-wet)**2)*projectionY),metres/radius*projectionY*.5*Math.sqrt(wet));
+});
+pass.capture();
+pass.present();
+};
+}
+function renderLagoonLens(){
+if(!lagoonLensLine&&!lagoonLensWet)return;
+lagoonLensPass??=makeLagoonLensPass();
+lagoonLensPass(lagoonLensWet,lagoonLensLine);
 }
 function createLagoonParticles(){
 const {Fn,If,Loop,Return,uniform,uniformArray,uniformTexture,instancedArray,storage,instanceIndex,uint,float,vec2,vec3,vec4,
@@ -33486,8 +33749,8 @@ const afterglow=pool(mobile?512:1024,false,true);
 const fatigue=new Map(),wakeCooldown=new Map(),lastEye=camera.position.clone();
 let handCarry=0,stroke=0,lastBubble=-100,frame=0,lastRain=0,lastTiles=0;
 function beginStroke(){stroke++;handCarry=0;}
-function burst(x,y,z){
-bubbles.add({ax:x,ay:Math.min(-.04,y),az:z,bx:x,by:Math.min(-.04,y)+.045,bz:z},42,.10,1);
+function burst(x,y,z,count=42){
+bubbles.add({ax:x,ay:Math.min(-.04,y),az:z,bx:x,by:Math.min(-.04,y)+.045,bz:z},count,.10,1);
 }
 function advance(dt){
 if(dt<=0)return;
@@ -33702,8 +33965,9 @@ hidden.forEach(object=>{object.visible=false;});
 try{
 updateCloudView();
 renderLagoonMirror(timeU.value,mirrorHidden);
-renderer.render(scene,camera);
+renderLagoonThroughDome(timeU.value);
 if(lagoonDiveLayersReady)renderLagoonGodRays();
+renderLagoonLens();
 renderLagoonPictureLook();
 }finally{
 hidden.forEach(object=>{object.visible=true;});
